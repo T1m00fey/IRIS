@@ -3739,6 +3739,196 @@
         }
       }
     },
+    "/api/v1/voice/caller-lookup": {
+      "post": {
+        "tags": [
+          "Voice"
+        ],
+        "summary": "Lookup Caller",
+        "operationId": "lookup_caller_api_v1_voice_caller_lookup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CallerLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallerMatch"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нужен сервисный токен Voice"
+          },
+          "404": {
+            "description": "Звонок или связанная запись не найдены"
+          },
+          "409": {
+            "description": "Событие несовместимо с текущим состоянием"
+          },
+          "503": {
+            "description": "Интеграция Voice не настроена"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "VoiceBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/voice/calls/{call_id}/verify-caller": {
+      "post": {
+        "tags": [
+          "Voice"
+        ],
+        "summary": "Verify Caller",
+        "operationId": "verify_caller_api_v1_voice_calls__call_id__verify_caller_post",
+        "security": [
+          {
+            "VoiceBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Call Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyCaller"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallerVerification"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нужен сервисный токен Voice"
+          },
+          "404": {
+            "description": "Звонок или связанная запись не найдены"
+          },
+          "409": {
+            "description": "Событие несовместимо с текущим состоянием"
+          },
+          "503": {
+            "description": "Интеграция Voice не настроена"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/voice/calls/{call_id}/revoke-identification": {
+      "post": {
+        "tags": [
+          "Voice"
+        ],
+        "summary": "Revoke Identification",
+        "operationId": "revoke_identification_api_v1_voice_calls__call_id__revoke_identification_post",
+        "security": [
+          {
+            "VoiceBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Call Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Revoke Identification Api V1 Voice Calls  Call Id  Revoke Identification Post"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нужен сервисный токен Voice"
+          },
+          "404": {
+            "description": "Звонок или связанная запись не найдены"
+          },
+          "409": {
+            "description": "Событие несовместимо с текущим состоянием"
+          },
+          "503": {
+            "description": "Интеграция Voice не настроена"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/voice/calls/{call_id}/account": {
       "get": {
         "tags": [
@@ -5303,6 +5493,58 @@
           "failed"
         ],
         "title": "CallStatus"
+      },
+      "CallerLookup": {
+        "properties": {
+          "caller_phone": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Caller Phone"
+          }
+        },
+        "type": "object",
+        "required": [
+          "caller_phone"
+        ],
+        "title": "CallerLookup"
+      },
+      "CallerMatch": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "can_verify": {
+            "type": "boolean",
+            "title": "Can Verify"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "can_verify"
+        ],
+        "title": "CallerMatch"
+      },
+      "CallerVerification": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "incorrect_pin",
+              "verification_locked",
+              "verification_unavailable"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "CallerVerification"
       },
       "CaseContext": {
         "properties": {
@@ -7898,6 +8140,27 @@
           "checked_at"
         ],
         "title": "VerifiedFact"
+      },
+      "VerifyCaller": {
+        "properties": {
+          "caller_phone": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Caller Phone"
+          },
+          "pin": {
+            "type": "string",
+            "pattern": "^[0-9]{6}$",
+            "title": "Pin"
+          }
+        },
+        "type": "object",
+        "required": [
+          "caller_phone",
+          "pin"
+        ],
+        "title": "VerifyCaller"
       },
       "VoiceCommand": {
         "properties": {

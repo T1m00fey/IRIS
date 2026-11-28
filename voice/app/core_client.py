@@ -12,12 +12,14 @@ CORE_DEPARTMENTS = {
     "technical_support": "technical_support",
     "critical_issues": "critical_issues",
 }
+CORE_SPECIALIZATIONS = {"sales": "SALES", "technical_support": "L1", "critical_issues": "L2"}
 
 
 class CoreClient:
     def __init__(self, http, base_url, token):
         self.http = http
-        self.calls_url = f"{base_url.rstrip('/')}/api/v1/voice/calls"
+        self.voice_url = f"{base_url.rstrip('/')}/api/v1/voice"
+        self.calls_url = f"{self.voice_url}/calls"
         self.headers = {"Authorization": f"Bearer {token}"}
 
     def call_url(self, call_id):
@@ -48,6 +50,26 @@ class CoreClient:
 
     async def post(self, action, url, payload=None):
         return await self.request("POST", action, url, payload)
+
+    async def lookup_caller(self, phone):
+        if not phone or len(phone) > 64:
+            return {"status": "unknown", "can_verify": False}
+        return await self.post("caller lookup", f"{self.voice_url}/caller-lookup", {"caller_phone": phone})
+
+    async def verify_caller(self, call_id, phone, pin):
+        return await self.post("verify caller", f"{self.call_url(call_id)}/verify-caller",
+                               {"caller_phone": phone, "pin": pin})
+
+    async def revoke_identification(self, call_id):
+        return await self.post("revoke identification", f"{self.call_url(call_id)}/revoke-identification")
+
+    async def get_account(self, call_id):
+        return await self.request("GET", "account", f"{self.call_url(call_id)}/account")
+
+    async def append_message(self, call_id, event_id, speaker, text, created_at=None):
+        return await self.post("transcript", f"{self.call_url(call_id)}/messages", {
+            "event_id": event_id, "speaker": speaker, "text": text, "created_at": created_at,
+        })
 
     async def report_call(self, provider_call_id, caller_phone, connected, finished, *, active=None, ticket_task=None):
         def set_active(call_id):
@@ -93,11 +115,7 @@ class CoreClient:
             log.warning("IRIS CORE ticket: no department mapping")
             return None
         call_url = self.call_url(call_id)
-        message = await self.post("consent", f"{call_url}/messages", {
-            "event_id": "consent:" + confirmation_id,
-            "speaker": "customer",
-            "text": confirmation_text,
-        })
+        message = await self.append_message(call_id, "customer:" + confirmation_id, "customer", confirmation_text)
         if message is None:
             return None
         message_id = message.get("id")
@@ -131,6 +149,7 @@ class CoreClient:
         return await self.post("handoff", f"{self.call_url(call_id)}/handoff", {
             "event_id": f"handoff:{saved['ticket_id']}",
             "department": department,
+            "category": CORE_SPECIALIZATIONS[saved["department"]],
         })
 
     async def commands(self, call_id):

@@ -2,6 +2,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC
 from hashlib import sha256
+from hmac import digest
+import os
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, PositiveInt, StringConstraints, validate_call
@@ -55,6 +57,13 @@ def current_call(db: Session, record: CallRecord) -> Call:
     return call_item(record, customer.full_name if customer else None)
 
 
+def caller_digest(digits: str) -> str | None:
+    key = os.getenv("IRIS_VOICE_TOKEN")
+    if key and 7 <= len(digits) <= 15:
+        return digest(key.encode(), f"caller:{digits}".encode(), "sha256").hex()
+    return None
+
+
 @validate_call
 def start_call(provider_call_id: Identifier, caller_phone: str | None = None) -> Call:
     call_id = "call_" + sha256(provider_call_id.encode("utf-8")).hexdigest()
@@ -65,7 +74,8 @@ def start_call(provider_call_id: Identifier, caller_phone: str | None = None) ->
             digits = phone_digits(caller_phone or "")
             phone_masked = f"*** {digits[-2:]}" if len(digits) >= 7 else None
             record = CallRecord(
-                id=call_id, caller_phone_masked=phone_masked, started_at=timestamp,
+                id=call_id, caller_phone_masked=phone_masked, caller_phone_digest=caller_digest(digits),
+                started_at=timestamp,
                 status=CallStatus.RINGING, outcome=CallOutcome.UNKNOWN,
             )
             db.add(record)
@@ -98,18 +108,37 @@ def identify_customer(call_id: str, account_id: str, apartment: str) -> bool:
         apartment = apartment.strip()
         if account is None or not apartment or account.apartment != apartment:
             return False
-        if record.customer_id is not None and record.customer_id != account.customer_id:
-            return False
         if record.status != CallStatus.ACTIVE or record.handoff:
             raise OperationConflict("Идентификация доступна во время звонка до сохранения обращения")
-        if record.account_number != account.number:
-            record.customer_id = account.customer_id
-            record.account_number = account.number
+        return attach_verified_account(db, record, account)
+
+
+def attach_verified_account(db: Session, record: CallRecord, account: Account) -> bool:
+    if record.customer_id is not None and record.customer_id != account.customer_id:
+        return False
+    if record.account_number == account.number:
+        return record.status == CallStatus.ACTIVE
+    if record.status != CallStatus.ACTIVE or record.handoff:
+        raise OperationConflict("Идентификация доступна во время звонка до сохранения обращения")
+    record.customer_id = account.customer_id
+    record.account_number = account.number
+    db.add(OperationEvent(
+        call_id=record.id, type="call.identified", created_at=utc_now(),
+        details="Счёт абонента подтверждён", resources=["calls", "customers", "dashboard"],
+    ))
+    return True
+
+
+def revoke_identification(call_id: str) -> None:
+    with write_session() as db:
+        record = require_call(db, call_id)
+        if record.status == CallStatus.ACTIVE and record.account_number and not record.handoff:
+            record.customer_id = None
+            record.account_number = None
             db.add(OperationEvent(
-                call_id=call_id, type="call.identified", created_at=utc_now(),
-                details="Счёт абонента подтверждён", resources=["calls", "customers", "dashboard"],
+                call_id=record.id, type="call.identification_revoked", created_at=utc_now(),
+                details="Привязка к счёту снята", resources=["calls", "customers", "dashboard"],
             ))
-        return True
 
 
 def get_account_details(call_id: str) -> AccountDetail:
@@ -262,6 +291,7 @@ def finish_call(call_id: Identifier, status: FinalStatus, outcome: CallOutcome) 
             elif outcome == CallOutcome.TICKET_CREATED:
                 raise OperationConflict("Подтверждённое обращение для звонка отсутствует")
             record.ended_at = utc_now()
+            record.caller_phone_digest = None
             record.status = status
             record.phase = None
             record.outcome = outcome

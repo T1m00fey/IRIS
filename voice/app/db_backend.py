@@ -18,6 +18,12 @@ from sales import Catalog, address_key
 DEPARTMENTS = ('sales', 'technical_support', 'critical_issues')
 LEGACY_DEPARTMENTS = {'connection': 'sales', 'billing': 'critical_issues', 'complaints': 'critical_issues'}
 CATEGORIES = ('connection_check', 'billing', 'tariff', 'complaint', 'other')
+CRM_CHECKS = {
+    'details': 'Проверены данные договора и состояние подключённых услуг.',
+    'balance': 'Проверен баланс по договору.',
+    'payments': 'Проверена история платежей по договору.',
+    'incidents': 'По адресу зарегистрированы активные аварии.',
+}
 TRANSITIONS = {
     'queued': {'routing', 'in_progress'},
     'routing': {'queued', 'waiting_for_operator', 'in_progress', 'routing_unknown'},
@@ -75,6 +81,12 @@ def consent_words(text):
 
 def is_affirmative(text):
     return isinstance(text, str) and len(text) <= 160 and bool(AFFIRMATIVE.fullmatch(consent_words(text)))
+
+
+def safe_transcript(text):
+    if not isinstance(text, str) or not text.strip() or re.fullmatch(r'[\s0-9-]+', text):
+        return ''
+    return re.sub(r'(?<![0-9])[0-9]{6}(?![0-9])', '[скрыто]', text).strip()
 
 
 def normalize_phone(number):
@@ -265,6 +277,9 @@ def create_backend(path, catalog_path=None, coverage_path=None):
     async def dispatch(action, call_id, body):
         if action == 'start':
             phone = normalize_phone(body.get('phone'))
+            if body.get('crm') is True:
+                sessions.setdefault(call_id, Session(phone, None))
+                return {'status': 'ready'}
             try:
                 customer_id, has_pin, first_name = await asyncio.to_thread(database.lookup, phone)
             except sqlite3.Error:
@@ -293,13 +308,19 @@ def create_backend(path, catalog_path=None, coverage_path=None):
         if session is None:
             return {'status': 'session_unavailable'}
         if action == 'transcript':
-            text = body.get('text')
+            text = safe_transcript(body.get('text'))
             role = body.get('role')
-            if role in ('user', 'assistant') and isinstance(text, str) and text.strip():
-                # Keep PIN-like standalone digit strings out of the operator card.
-                if not re.fullmatch(r'[\s0-9-]+', text):
-                    safe = re.sub(r'(?<![0-9])[0-9]{6}(?![0-9])', '[скрыто]', text)
-                    session.transcript.append({'role': role, 'text': safe[:360]})
+            if role in ('user', 'assistant') and text:
+                session.transcript.append({'role': role, 'text': text[:360]})
+            return {'status': 'recorded'}
+        if action == 'crm_checked':
+            kind = body.get('action_name')
+            if kind not in CRM_CHECKS:
+                return {'status': 'invalid_action'}
+            message = CRM_CHECKS[kind]
+            if kind == 'incidents' and not body.get('has_entries'):
+                message = 'По адресу нет зарегистрированных активных аварий.'
+            record_check(session, kind, message, 'CRM SkyNet')
             return {'status': 'recorded'}
         if action == 'verify':
             pin = body.get('pin')

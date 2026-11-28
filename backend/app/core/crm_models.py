@@ -77,6 +77,15 @@ class Payment(Base):
     credited_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class AccountVoicePin(Base):
+    __tablename__ = "account_voice_pins"
+
+    account_number: Mapped[str] = mapped_column(ForeignKey(Account.number), primary_key=True)
+    password_hash: Mapped[str]
+    failures: Mapped[int] = mapped_column(default=0)
+    locked_until: Mapped[datetime | None]
+
+
 class Incident(Base):
     __tablename__ = "incidents"
 

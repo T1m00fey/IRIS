@@ -132,6 +132,33 @@ class ContactCenterTest(TestCase):
     def voice(self, method, path, *, token=VOICE_TOKEN, **kwargs):
         return self.request(method, VOICE + path, token=token, **kwargs)
 
+    def test_voice_dtmf_verifies_registered_caller_against_crm(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            phone = db.execute("SELECT phone FROM customers WHERE id='customer_100042'").fetchone()[0]
+        provision = subprocess.run(
+            [sys.executable, '-c', 'from app.core.voice_identity import enroll; enroll("100042", "572631")'],
+            cwd=APP_ROOT, env=self.env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(provision.returncode, 0, provision.stderr)
+        lookup = self.voice("POST", "/caller-lookup", payload={"caller_phone": phone})
+        self.assertEqual(lookup, {"status": "found", "can_verify": True})
+        self.voice("POST", "/caller-lookup", payload={"caller_phone": phone}, token=None, expected=401)
+        call = self.voice("POST", "/calls", payload={"provider_call_id": "test-crm-pin", "caller_phone": phone})
+        path = "/calls/" + call["id"]
+        self.voice("POST", path + "/connected")
+        self.voice("GET", path + "/account", expected=409)
+        for number, pin, status in [("+70000110042", "572631", "verification_unavailable"),
+                                    (phone, "000000", "incorrect_pin"), (phone, "572631", "verified")]:
+            result = self.voice("POST", path + "/verify-caller", payload={"caller_phone": number, "pin": pin})
+            self.assertEqual(result["status"], status)
+        account = self.voice("GET", path + "/account")
+        self.assertEqual(account["number"], "100042")
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE accounts SET balance_kopecks=12345 WHERE number='100042'")
+        self.assertEqual(self.voice("GET", path + "/account")["balance_kopecks"], 12345)
+        self.voice("POST", path + "/revoke-identification")
+        self.voice("GET", path + "/account", expected=409)
+
     def browser_session(self, role):
         with self.open_request("/api/v1/auth/login", method="POST", payload={
             "username": role, "password": f"iris-{role}",

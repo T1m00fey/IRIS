@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -37,10 +38,10 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(directory) / 'test.db'
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.executescript(SCHEMA)
         Database(self.path).initialize()
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             salt = 'ab' * 16
             db.execute('INSERT INTO iris_verification VALUES (?,?,?,0,0)', ('a', salt, pin_hash('123456', salt)))
         self.app = create_backend(self.path)
@@ -66,7 +67,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call('balance'))['status'], 'verification_required')
 
     async def test_demo_name_is_available_for_greeting_without_unlocking_account(self):
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('ALTER TABLE customers ADD COLUMN first_name TEXT')
             db.execute('ALTER TABLE customers ADD COLUMN contract_number TEXT')
             db.execute('ALTER TABLE customers ADD COLUMN email TEXT')
@@ -94,7 +95,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await self.call('mark_spoken', version=second['version'])
         one, two = await asyncio.gather(*(self.call('confirm_ticket', version=second['version'], consent=consent) for _ in range(2)))
         self.assertEqual(one, two)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             self.assertEqual(db.execute('SELECT customer_id,department,status FROM iris_requests').fetchall(), [(None, 'sales', 'queued')])
 
     async def test_handoff_keeps_actual_checks_and_unresolved_questions(self):
@@ -145,7 +146,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
 
     def test_migrate_preserves_requests_and_backs_up_legacy_department_values(self):
         old_departments = ['connection', 'billing', 'complaints', 'technical_support', 'sales']
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.executemany('INSERT INTO iris_requests VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)', (
                 (str(i), str(i), department, 'billing', 'Детали', '{}', '{}', 'queued', 'today', 'today')
                 for i, department in enumerate(old_departments)
@@ -154,9 +155,9 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             migrate(Database(self.path), self.path)
             migrate(Database(self.path), self.path)
         backup, = self.path.parent.glob('test.db.backup-*')
-        with sqlite3.connect(backup) as db:
+        with closing(sqlite3.connect(backup)) as db, db:
             self.assertEqual([row[0] for row in db.execute('SELECT department FROM iris_requests ORDER BY id')], old_departments)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             self.assertEqual(db.execute('SELECT department,category,status FROM iris_requests ORDER BY id').fetchall(), [
                 (department, 'billing', 'queued') for department in
                 ('sales', 'critical_issues', 'critical_issues', 'technical_support', 'sales')
@@ -194,7 +195,7 @@ class SalesTests(unittest.TestCase):
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_session_preserves_studio_prompt_and_adds_call_rules(self):
-        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
         studio_prompt = 'Здравствуйте! Вы позвонили в SkyNet. Говори коротко.'
         updates = []
 
@@ -217,7 +218,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         call.wait_for_session.assert_awaited_with(updates[1]['instructions'])
 
     async def test_stale_audio_is_dropped_and_interrupt_truncates_played_audio(self):
-        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
         call.send_ws = AsyncMock()
         call.active_response_id = 'current'
         call.current_epoch = 0
@@ -231,7 +232,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.send_ws.await_args_list[-1].args[0], {'type': 'conversation.item.truncate', 'item_id': 'valid', 'content_index': 0, 'audio_end_ms': 20})
 
     async def test_excess_audio_does_not_end_call_or_mark_summary_as_played(self):
-        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
         call.active_response_id = 'response'
         call.current_epoch = 0
         call.context.version = 1
@@ -258,7 +259,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             ('Нет интернета. Я обещаю передать заявку специалисту.', None),
         ):
             with self.subTest(spoken=spoken):
-                call = Call(SimpleNamespace(backend=None), 'fixture', None)
+                call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
                 call.context.version = 1
                 call.context.summary = 'нет интернета'
                 call.active_response_id = call.audio_response_id = 'response'
@@ -276,7 +277,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(call.context.prompt_epoch)
 
     async def test_summary_missing_consent_question_is_repeated_once(self):
-        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
         call.send_ws = AsyncMock()
         call.context.version = 1
         call.context.summary = 'нет интернета'
@@ -296,7 +297,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(call.context.prompt_epoch)
 
     async def test_consent_waits_for_transcription(self):
-        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
         call.send_ws = AsyncMock()
         call.context.run_tool = AsyncMock(return_value={'status': 'saved'})
         transcription = asyncio.get_running_loop().create_future()
@@ -356,7 +357,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.post.await_args.args[2], {'status': 'completed', 'outcome': 'unknown'})
 
     async def test_generic_handoff_reuses_issue_and_asks_only_one_short_question(self):
-        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
         call.send_ws = AsyncMock()
         call.context.request = AsyncMock(return_value={
             'status': 'draft', 'version': 1, 'department': 'technical_support',
@@ -385,7 +386,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         call.confirm_ticket.assert_not_awaited()
 
     async def test_bridge_confirms_and_enqueues_when_model_tries_to_redraft(self):
-        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
         call.epoch = 1
         call.connect_operator = True
         call.context.version = 1
@@ -422,7 +423,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(HANDOFF_QUESTION, prompt)
 
     async def test_handoff_audio_requires_the_expected_status(self):
-        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
         call.send_ws = AsyncMock()
         call.active_response_id = call.audio_response_id = 'handoff'
         call.current_epoch = 0
@@ -446,7 +447,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(call.hold_audio(call.active_response_id))
 
     async def test_fixed_handoff_question_queues_audio_once_for_current_draft(self):
-        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
         call.send_ws = AsyncMock()
         call.connect_operator = call.use_handoff_clips = True
         call.context.version = 1
@@ -459,8 +460,23 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(call.context.prompt_epoch)
         call.send_ws.assert_not_awaited()
 
+    async def test_spoken_keypad_prompt_can_arm_crm_verification_without_tool_call(self):
+        core = SimpleNamespace(verify_caller=AsyncMock(return_value={'status': 'verified'}))
+        call = Call(SimpleNamespace(backend=None, core=core), 'fixture', '+70000000042')
+        call.context.verification_available = True
+        call.context.core_active = asyncio.get_running_loop().create_future()
+        call.context.core_active.set_result('call-fixture')
+        call.active_response_id = call.audio_response_id = 'pin-prompt'
+        call.current_epoch = call.epoch
+        call.output_transcript = 'Для проверки наберите шестизначный ПИН-код клавишами телефона.'
+        call.on_response_done({'id': 'pin-prompt', 'status': 'completed'})
+        for digit in '57263':
+            self.assertIsNone(await call.context.enter_digit(digit))
+        self.assertEqual(await call.context.enter_digit('1'), 'verified')
+        core.verify_caller.assert_awaited_once_with('call-fixture', '+70000000042', '572631')
+
     async def test_connected_operator_skips_ai_status_audio(self):
-        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
         call.transferred = True
         call.send_ws = AsyncMock()
         await call.announce_transfer(0, {'status': 'waiting_for_operator'})
@@ -472,7 +488,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             ('transfer_unavailable', 'Обращение сохранено. Сейчас соединить со специалистом не удалось.'),
         ):
             with self.subTest(status=status):
-                call = Call(SimpleNamespace(backend=None), 'fixture', None)
+                call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
                 call.send_ws = AsyncMock()
                 call.context.run_tool = AsyncMock(return_value={'status': status})
 
@@ -503,7 +519,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*ari.jobs.values())
 
     async def test_transfer_requires_saved_ticket_and_connects_configured_operator(self):
-        ari = SimpleNamespace(backend=None, operators={}, rest=AsyncMock(), safe_delete=AsyncMock())
+        ari = SimpleNamespace(backend=None, core=None, operators={}, rest=AsyncMock(), safe_delete=AsyncMock())
         call = Call(ari, 'fixture', None)
         call.bridge_id = 'bridge'
         call.ws = SimpleNamespace(close=AsyncMock())

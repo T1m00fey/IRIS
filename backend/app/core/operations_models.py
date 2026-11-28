@@ -24,6 +24,7 @@ class CallRecord(Base):
     customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"), index=True)
     account_number: Mapped[str | None] = mapped_column(ForeignKey("accounts.number"), index=True)
     caller_phone_masked: Mapped[str | None]
+    caller_phone_digest: Mapped[str | None]
     started_at: Mapped[datetime] = mapped_column(index=True)
     connected_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]

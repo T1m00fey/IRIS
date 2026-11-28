@@ -8,7 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, PositiveInt, StringConstraints
 
 from app.api.contact_center import ContactCenterRoute
-from app.core import call_ingest
+from app.core import call_ingest, voice_identity
 from app.core.contact_center import service
 from app.core.contact_center.schemas import Assignment, Code, QueueEntry, QueueRequest, VoiceCommand
 from app.core.crm_schemas import AccountDetail
@@ -61,6 +61,23 @@ class IdentificationResult(BaseModel):
     identified: bool
 
 
+class CallerLookup(BaseModel):
+    caller_phone: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+
+
+class CallerMatch(BaseModel):
+    status: str
+    can_verify: bool
+
+
+class VerifyCaller(CallerLookup):
+    pin: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
+
+
+class CallerVerification(BaseModel):
+    status: voice_identity.VerificationStatus
+
+
 class ConfirmTicket(BaseModel):
     handoff: Handoff
     confirmation_message_id: PositiveInt
@@ -86,6 +103,23 @@ def mark_connected(call_id: str) -> Call:
 @router.post("/calls/{call_id}/identify")
 def identify_customer(call_id: str, data: IdentifyCustomer) -> IdentificationResult:
     return IdentificationResult(identified=call_ingest.identify_customer(call_id, data.account_id, data.apartment))
+
+
+@router.post("/caller-lookup")
+def lookup_caller(data: CallerLookup) -> CallerMatch:
+    found, can_verify = voice_identity.lookup(data.caller_phone)
+    return CallerMatch(status="found" if found else "unknown", can_verify=can_verify)
+
+
+@router.post("/calls/{call_id}/verify-caller")
+def verify_caller(call_id: str, data: VerifyCaller) -> CallerVerification:
+    return CallerVerification(status=voice_identity.verify(call_id, data.caller_phone, data.pin))
+
+
+@router.post("/calls/{call_id}/revoke-identification")
+def revoke_identification(call_id: str) -> dict[str, str]:
+    call_ingest.revoke_identification(call_id)
+    return {"status": "revoked"}
 
 
 @router.get("/calls/{call_id}/account")

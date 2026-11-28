@@ -10,6 +10,7 @@ import tempfile
 import uuid
 import wave
 
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from browser_audio import create_browser_audio_app
 from call_context import CONSENT_QUESTION, HANDOFF_QUESTION, CallContext, TOOLS
 from config import settings
 from core_client import CoreClient
-from db_backend import consent_words, create_backend, is_affirmative
+from db_backend import consent_words, create_backend, is_affirmative, safe_transcript
 from rtp import ALAW_PAYLOAD_TYPE, AST_RATE, FRAME_BYTES, FRAME_MS, FRAME_SAMPLES, RtpProtocol, RtpSender, parse_rtp
 
 
@@ -92,7 +93,7 @@ class Call:
 
         self.ari = ari
         self.caller_id = caller_id
-        self.context = CallContext(ari.backend, caller_number)
+        self.context = CallContext(ari.backend, caller_number, ari.core)
 
         self.em_id = "em-" + uuid.uuid4().hex
         self.bridge_id = None
@@ -139,6 +140,8 @@ class Call:
         self.operator_id = None
         self.transferred = False
         self.core_active = None
+        self.transcript_queue = asyncio.Queue()
+        self.transcript_task = None
         self.confirm_task = None
         self.core_ticket_task = None
         self.core_queue_task = None
@@ -449,7 +452,7 @@ class Call:
                         self.last_issue = text
                     self.transcript.set_result(text)
                     if text and not self.context.collecting_pin:
-                        self.track(self.context.request("transcript", role="user", text=text))
+                        self.record_transcript("customer", text, self.user_item_id)
             elif kind == "error":
                 log.warning("YANDEX REALTIME ERROR: %s", event.get("error", {}).get("code"))
         if not (self.transferred or self.stopping.is_set()):
@@ -554,6 +557,7 @@ class Call:
             has_complete_audio = False
             log.info("IRIS blocked an unconfirmed handoff statement")
         if has_complete_audio and (not is_summary or self.pending_prompt is not None):
+            self.context.arm_keypad_from_prompt(text)
             self.pending_spoken = (self.epoch, text)
         if items:
             self.tool_rounds += 1
@@ -640,6 +644,8 @@ class Call:
         if result["status"] == "saved":
             if self.connect_operator and not self.stopping.is_set():
                 return await self.transfer(self.context.saved)
+            if self.core_ticket_task is not None and await asyncio.shield(self.core_ticket_task) is None:
+                return {"status": "save_unavailable"}
             return result
         return {"status": "save_unavailable"}
 
@@ -777,8 +783,10 @@ class Call:
             result = await self.context.enter_digit(digit)
         if result is None or self.closed or not self.ws or self.ws.closed:
             return
-        message = {"verified": "Проверка пройдена. Продолжи запрос клиента.",
-                   "incorrect_pin": "Введён неверный PIN. Предложи повторить попытку.",
+        log.info("IRIS CRM VERIFICATION: %s", result)
+        message = {"verified": "Проверка пройдена. Продолжи запрос клиента. Для баланса сразу вызови get_balance, "
+                               "для платежей get_payments, для тарифа договора get_customer_details.",
+                   "incorrect_pin": "Введён неверный PIN. Вызови start_customer_verification перед новой попыткой.",
                    "verification_locked": "Проверка временно заблокирована. Предложи помощь специалиста."}.get(
             result, "Сейчас проверка доступа недоступна. Предложи помощь специалиста.")
         if self.active_response_id is not None:
@@ -801,8 +809,10 @@ class Call:
 
     async def confirm_and_sync(self, item, epoch, user_item_id, transcript):
         result = await self.context.run_tool(item, epoch, user_item_id, transcript, self.transfer)
-        if result["status"] == "saved" and self.core_active is not None and self.core_ticket_task is None:
-            self.core_ticket_task = asyncio.create_task(self.sync_ticket(self.context.saved))
+        if result["status"] == "saved" and self.core_active is not None:
+            pending = self.core_ticket_task
+            if pending is None or (pending.done() and not pending.cancelled() and pending.result() is None):
+                self.core_ticket_task = asyncio.create_task(self.sync_ticket(self.context.saved))
         return result
 
     async def sync_ticket(self, saved):
@@ -813,6 +823,23 @@ class Call:
         return await self.ari.core.save_ticket(
             call_id, saved, saved["draft"], confirmation["item_id"], confirmation["text"],
         )
+
+    def record_transcript(self, speaker, text, item_id=None):
+        safe = safe_transcript(text)
+        if not safe:
+            return
+        role = "user" if speaker == "customer" else speaker
+        self.track(self.context.request("transcript", role=role, text=safe[:360]))
+        if self.transcript_task is not None:
+            event_id = f"{speaker}:{item_id or uuid.uuid4().hex}"
+            self.transcript_queue.put_nowait((event_id, speaker, safe[:20000], datetime.now(UTC).isoformat()))
+
+    async def persist_transcript(self):
+        call_id = await self.core_active
+        if not call_id:
+            return
+        while (message := await self.transcript_queue.get()) is not None:
+            await self.ari.core.append_message(call_id, *message)
 
     async def transfer(self, saved):
         browser = settings.browser_audio_port > 0
@@ -1034,7 +1061,7 @@ class Call:
                     epoch, text = self.pending_spoken
                     self.pending_spoken = None
                     if epoch == self.epoch:
-                        self.track(self.context.request("transcript", role="assistant", text=text))
+                        self.record_transcript("assistant", text)
                 if self.dest and self.transport and not self.outbuf and self.pending_prompt:
                     epoch, version = self.pending_prompt
                     self.pending_prompt = None
@@ -1086,6 +1113,12 @@ class Call:
 
         if self.confirm_task is not None:
             await asyncio.gather(self.confirm_task, return_exceptions=True)
+        if self.transcript_task is not None:
+            self.transcript_queue.put_nowait(None)
+            try:
+                await asyncio.wait_for(self.transcript_task, timeout=10)
+            except TimeoutError:
+                log.warning("IRIS CORE transcript flush timed out")
 
         if self.ws and not self.ws.closed:
             await self.ws.close()
@@ -1180,6 +1213,7 @@ class Ari:
         report = None
         if self.core is not None:
             call.core_active = loop.create_future()
+            call.context.core_active = call.core_active
             report = asyncio.create_task(self.core.report_call(
                 f"asterisk:{channel_id}", call.context.number, connected, finished,
                 active=call.core_active, ticket_task=lambda: call.core_ticket_task,
@@ -1196,6 +1230,8 @@ class Ari:
                 return
             await call.attach()
             connected.set_result(call.media_attached)
+            if call.core_active is not None:
+                call.transcript_task = asyncio.create_task(call.persist_transcript())
             stop = asyncio.create_task(call.stopping.wait())
             try:
                 while not call.stopping.is_set():

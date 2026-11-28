@@ -28,6 +28,7 @@ SPECIALIZATION_QUEUES = {
 
 
 LEGACY_COLUMNS = {
+    "calls": {"caller_phone_digest": "VARCHAR"},
     "cc_workforce": {
         "notifications_enabled": "BOOLEAN NOT NULL DEFAULT 1",
         "sound_enabled": "BOOLEAN NOT NULL DEFAULT 1",
