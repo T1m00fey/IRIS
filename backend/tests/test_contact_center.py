@@ -1,8 +1,10 @@
+import csv
 import json
 import os
 import sqlite3
 import subprocess
 import sys
+from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
@@ -13,6 +15,7 @@ from time import monotonic, sleep
 from unittest import TestCase
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
+from zipfile import ZipFile
 
 
 APP_ROOT = Path(__file__).resolve().parents[2]
@@ -386,6 +389,11 @@ class ContactCenterTest(TestCase):
                           for item in report["daily"]], [(1, 1, 0), (1, 0, 1)])
         self.assertEqual(report["by_department"][0]["name"], "Линия 2")
         self.assertEqual(report["outcomes"], [{"outcome": "answered", "count": 1}, {"outcome": "unresolved", "count": 1}])
+        self.assertEqual(report["ticket_processing"], {
+            "queued": 0, "in_progress": 0, "closed": 1, "average_processing_seconds": 60,
+        })
+        self.assertEqual([(row["id"], row["accepted_calls"], row["average_duration_seconds"], row["resolved_tickets"])
+                          for row in report["employees"]], [("operator_1", 1, 40, 0), ("operator_2", 0, None, 1)])
 
         employee_report = self.request("GET", route + "&employee_id=operator_1", headers=manager)
         self.assertEqual(employee_report["total_calls"], 1)
@@ -394,6 +402,46 @@ class ContactCenterTest(TestCase):
         self.assertEqual(employee_report["resolved_tickets"], 0)
         self.assertEqual(self.request("GET", route + "&employee_id=operator_2", headers=manager)["resolved_tickets"], 1)
         self.request("GET", "/api/v1/manager/analytics?from_date=2030-01-02&to_date=2030-01-01", expected=422, headers=manager)
+
+        with closing(sqlite3.connect(self.database, timeout=5)) as db, db:
+            db.execute("""
+                INSERT INTO calls (id, department, status, outcome, started_at)
+                VALUES ('report-prior', 'test_l2', 'abandoned', 'unresolved', '2029-12-31 12:00:00')
+            """)
+        compared = self.request("GET", route + "&department=test_l2&compare=true", headers=manager)["comparison"]
+        self.assertEqual((compared["from_date"], compared["to_date"]), ("2029-12-30", "2029-12-31"))
+        self.assertEqual(compared["previous"]["total_calls"], 1)
+        self.assertEqual(compared["change"]["total_calls"], 1.0)
+
+        export_path = "/api/v1/manager/analytics/export/"
+        params = "?from_date=2030-01-01&to_date=2030-01-02&department=test_l2&employee_id=operator_1"
+        operator = self.browser_session("operator")
+        for ext, media_type in (
+            ("csv", "text/csv"), ("pdf", "application/pdf"),
+            ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ):
+            path = export_path + ext + params
+            self.request("GET", path, expected=401)
+            self.request("GET", path, expected=403, headers=operator)
+            with self.open_request(path, headers=manager) as response:
+                self.assertEqual(response.headers.get_content_type(), media_type)
+                self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+                self.assertEqual(response.headers["Content-Disposition"],
+                                 f'attachment; filename="iris-analytics-2030-01-01-2030-01-02.{ext}"')
+                body = response.read()
+            if ext == "csv":
+                rows = list(csv.reader(body.decode("utf-8-sig").splitlines(), delimiter=";"))
+                self.assertIn(["Показатели", "", "", "", "Всего звонков", "1", "", ""], rows)
+                self.assertIn(["Фильтры", "", "", "", "Отдел", "Линия 2", "", ""], rows)
+                self.assertEqual({row[2] for row in rows if row[0] == "Сотрудники"}, {"operator_1"})
+            elif ext == "xlsx":
+                with ZipFile(BytesIO(body)) as workbook:
+                    self.assertIn("xl/tables/table7.xml", workbook.namelist())
+                    self.assertIn("Линия 2".encode(), workbook.read("xl/sharedStrings.xml"))
+            else:
+                self.assertTrue(body.startswith(b"%PDF-"))
+        self.request("GET", export_path + "html" + params, expected=422, headers=manager)
+        self.request("GET", export_path + "csv?from_date=2030-01-02&to_date=2030-01-01", expected=422, headers=manager)
 
     def test_abandoned_call_case_is_claimable_and_settings_are_personal(self):
         self.move_second_operator()

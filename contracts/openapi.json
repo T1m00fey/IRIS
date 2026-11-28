@@ -645,6 +645,16 @@
         ],
         "parameters": [
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Compare"
+            }
+          },
+          {
             "name": "from_date",
             "in": "query",
             "required": false,
@@ -721,6 +731,153 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CompanyAnalytics"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Требуется вход"
+          },
+          "403": {
+            "description": "Требуются права руководителя"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/manager/analytics/export/{format}": {
+      "get": {
+        "tags": [
+          "Руководитель"
+        ],
+        "summary": "Export Analytics",
+        "operationId": "export_analytics_api_v1_manager_analytics_export__format__get",
+        "security": [
+          {
+            "IrisSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "format",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "xlsx",
+                "pdf",
+                "csv"
+              ],
+              "type": "string",
+              "title": "Format"
+            }
+          },
+          {
+            "name": "from_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From Date"
+            }
+          },
+          {
+            "name": "to_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To Date"
+            }
+          },
+          {
+            "name": "department",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Department"
+            }
+          },
+          {
+            "name": "employee_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Employee Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Файл отчёта",
+            "content": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -5410,6 +5567,26 @@
             },
             "type": "array",
             "title": "Outcomes"
+          },
+          "ticket_processing": {
+            "$ref": "#/components/schemas/TicketProcessing"
+          },
+          "employees": {
+            "items": {
+              "$ref": "#/components/schemas/EmployeeActivity"
+            },
+            "type": "array",
+            "title": "Employees"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PeriodComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -5419,7 +5596,9 @@
           "departments",
           "daily",
           "by_department",
-          "outcomes"
+          "outcomes",
+          "ticket_processing",
+          "employees"
         ],
         "title": "CompanyAnalytics"
       },
@@ -6121,6 +6300,51 @@
           "updated_at"
         ],
         "title": "Employee"
+      },
+      "EmployeeActivity": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "full_name": {
+            "type": "string",
+            "title": "Full Name"
+          },
+          "department": {
+            "type": "string",
+            "title": "Department"
+          },
+          "accepted_calls": {
+            "type": "integer",
+            "title": "Accepted Calls"
+          },
+          "average_duration_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Duration Seconds"
+          },
+          "resolved_tickets": {
+            "type": "integer",
+            "title": "Resolved Tickets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "full_name",
+          "department",
+          "accepted_calls",
+          "average_duration_seconds",
+          "resolved_tickets"
+        ],
+        "title": "EmployeeActivity"
       },
       "EmployeeProfile": {
         "properties": {
@@ -7163,6 +7387,56 @@
         ],
         "title": "PaymentDetail"
       },
+      "PeriodComparison": {
+        "properties": {
+          "from_date": {
+            "type": "string",
+            "format": "date",
+            "title": "From Date"
+          },
+          "to_date": {
+            "type": "string",
+            "format": "date",
+            "title": "To Date"
+          },
+          "previous": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Previous"
+          },
+          "change": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Change"
+          }
+        },
+        "type": "object",
+        "required": [
+          "from_date",
+          "to_date",
+          "previous",
+          "change"
+        ],
+        "title": "PeriodComparison"
+      },
       "PersonalAnalytics": {
         "properties": {
           "from_date": {
@@ -7680,6 +7954,38 @@
           "low"
         ],
         "title": "TicketPriority"
+      },
+      "TicketProcessing": {
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "title": "Queued",
+            "default": 0
+          },
+          "in_progress": {
+            "type": "integer",
+            "title": "In Progress",
+            "default": 0
+          },
+          "closed": {
+            "type": "integer",
+            "title": "Closed",
+            "default": 0
+          },
+          "average_processing_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Processing Seconds"
+          }
+        },
+        "type": "object",
+        "title": "TicketProcessing"
       },
       "TicketStatus": {
         "type": "string",

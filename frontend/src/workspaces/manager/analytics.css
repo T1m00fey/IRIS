@@ -12,6 +12,9 @@
 .analytics-period svg { position: absolute; inset-inline-start: 11px; top: 50%; translate: 0 -50%; color: var(--muted-foreground); pointer-events: none; }
 .analytics-period .field { padding-inline-start: 35px; }
 .analytics-comparison { font-size: 12px; padding-block: 10px; }
+.analytics-export-options { position: fixed; inset: auto; margin: 0; min-width: 154px; padding: 4px; }
+.analytics-export-options:popover-open { display: grid; }
+.analytics-export-options .button { justify-content: flex-start; }
 
 .analytics-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--layout-gap); }
 .analytics-kpis .v3-metric { min-height: 128px; gap: 11px; padding: var(--card-padding); }
