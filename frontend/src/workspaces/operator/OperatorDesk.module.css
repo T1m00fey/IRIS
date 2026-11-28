@@ -166,6 +166,19 @@
   font-size: 13px;
 }
 
+.bannerSummary {
+  flex-basis: 100%;
+  min-width: 0;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.bannerSummary p {
+  margin: 4px 0 0;
+}
+
 .bannerTools {
   display: flex;
   flex: 0 1 auto;

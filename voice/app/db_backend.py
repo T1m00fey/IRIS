@@ -63,8 +63,8 @@ CREATE INDEX IF NOT EXISTS iris_requests_queue ON iris_requests(department, stat
 
 
 AFFIRMATIVE = re.compile(
-    r'(?:да(?: (?:все верно|конечно|согласен|согласна|давайте|пожалуйста|подтверждаю|передавайте))?'
-    r'|все верно|конечно|давайте(?: передавайте)?|согласен|согласна|подтверждаю'
+    r'(?:да(?: (?:все верно|конечно|согласен|согласна|давайте|пожалуйста|подтверждаю|передавайте|соединяйте))?'
+    r'|все верно|конечно|давайте(?: передавайте| соединяйте)?|согласен|согласна|подтверждаю|соединяйте'
     r'|(?:передайте|создайте|оформите)(?: заявку)?(?: пожалуйста)?)'
 )
 
@@ -94,6 +94,21 @@ def pin_hash(pin, salt):
     return hashlib.pbkdf2_hmac('sha256', pin.encode(), bytes.fromhex(salt), 200_000).hex()
 
 
+def handoff_items(card, field):
+    items = card.get(field)
+    if not isinstance(items, list):
+        return []
+    return [re.sub(r'(?<![0-9])[0-9]{6}(?![0-9])', '[скрыто]', item.strip()[:300])
+            for item in items[:12] if isinstance(item, str) and item.strip()]
+
+
+def record_check(session, key, text, source):
+    if session is not None and text:
+        session.checks[key] = {
+            'text': text, 'source': source, 'checked_at': datetime.now(timezone.utc).isoformat(),
+        }
+
+
 @dataclass
 class Session:
     phone: str | None
@@ -104,6 +119,7 @@ class Session:
     saved_id: str | None = None
     saved_ticket: dict | None = None
     version: int = 0
+    checks: dict = field(default_factory=dict)
     transcript: deque = field(default_factory=lambda: deque(maxlen=24))
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -264,7 +280,16 @@ def create_backend(path, catalog_path=None, coverage_path=None):
             sessions.pop(call_id, None)
             return {'status': 'ended'}
         if action in ('get_tariffs', 'recommend_tariff', 'check_connection_availability'):
-            return catalog.query(action, body)
+            result = catalog.query(action, body)
+            if action == 'check_connection_availability':
+                coverage = {
+                    'available': 'Подключение по указанному адресу доступно.',
+                    'unavailable': 'Подключение по указанному адресу недоступно.',
+                }
+                if session is not None:
+                    session.checks.pop(action, None)
+                record_check(session, action, coverage.get(result['status']), 'Проверка адреса')
+            return result
         if session is None:
             return {'status': 'session_unavailable'}
         if action == 'transcript':
@@ -286,6 +311,8 @@ def create_backend(path, catalog_path=None, coverage_path=None):
         if action == 'revoke':
             session.verified = False
             session.customer_id = None
+            for key in ('details', 'balance', 'payments', 'incidents'):
+                session.checks.pop(key, None)
             if not session.saved_id:
                 session.draft = None
             session.spoken_version = None
@@ -294,6 +321,16 @@ def create_backend(path, catalog_path=None, coverage_path=None):
             if not session.verified:
                 return {'status': 'verification_required'}
             result = await asyncio.to_thread(database.details, session.customer_id, action)
+            session.checks.pop(action, None)
+            if result is not None:
+                checked = {
+                    'details': 'Проверены данные договора и состояние подключённых услуг.',
+                    'balance': 'Проверен баланс по договору.',
+                    'payments': 'Проверена история платежей по договору.',
+                    'incidents': 'По адресу зарегистрированы активные аварии.' if result else
+                                 'По адресу нет зарегистрированных активных аварий.',
+                }
+                record_check(session, action, checked[action], 'База абонентов SkyNet')
             return {'status': 'found' if result else 'unavailable', 'data': result}
         if action == 'prepare_ticket':
             if session.saved_id:
@@ -334,13 +371,14 @@ def create_backend(path, catalog_path=None, coverage_path=None):
             if saved is None:
                 return {'status': 'unavailable'}
             session.saved_id = saved
-            unresolved = draft['card'].get('unresolved_questions')
+            unresolved = handoff_items(draft['card'], 'unresolved_questions')
             session.saved_ticket = {
                 'status': 'saved', 'ticket_id': saved, 'department': draft['department'],
                 'draft': {'description': draft['description'], 'spoken_description': draft['spoken_description'],
-                          'unresolved_questions': [text.strip()[:300] for text in unresolved[:12]
-                                                   if isinstance(text, str) and text.strip()]
-                          if isinstance(unresolved, list) else []},
+                          'verified_facts': list(session.checks.values()),
+                          'actions_taken': handoff_items(draft['card'], 'actions_taken'),
+                          'open_question': unresolved[0] if unresolved else '',
+                          'unresolved_questions': unresolved[1:]},
                 'confirmation': {'item_id': consent['item_id'], 'text': consent['text']},
             }
             return session.saved_ticket

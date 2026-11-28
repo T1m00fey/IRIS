@@ -8,6 +8,10 @@ import re
 import socket
 import tempfile
 import uuid
+import wave
+
+from functools import lru_cache
+from pathlib import Path
 
 from urllib.parse import urlencode
 
@@ -22,7 +26,7 @@ from aiohttp import (
 )
 
 from browser_audio import create_browser_audio_app
-from call_context import CONSENT_QUESTION, CallContext, TOOLS
+from call_context import CONSENT_QUESTION, HANDOFF_QUESTION, CallContext, TOOLS
 from config import settings
 from core_client import CoreClient
 from db_backend import consent_words, create_backend, is_affirmative
@@ -43,7 +47,23 @@ TRANSFER_MESSAGES = {
     "saved": "Обращение сохранено.",
     "waiting_for_operator": "Обращение сохранено. Звонок в очереди к специалисту. Оставайтесь на линии.",
     "transfer_unavailable": "Обращение сохранено. Сейчас соединить со специалистом не удалось.",
+    "save_unavailable": "Сейчас не удалось сохранить обращение и соединить с оператором.",
 }
+OPERATOR_REQUEST = re.compile(
+    r"\b(?:(?:соедин(?:ите|и)|переключ(?:ите|и)|перевед(?:ите|и)|позов(?:ите|и))"
+    r" (?:меня )?(?:с |на |в )?(?:(?:живым|живого) )?(?:оператор\w*|специалист\w*|человек\w*|"
+    r"техподдерж\w*|техническ\w* поддерж\w*|отдел продаж)|(?:хочу (?:поговорить|связаться) с|"
+    r"позовите|нужен) (?:живым? |живого )?(?:оператор\w*|специалист\w*|человек\w*))\b"
+)
+CANCEL_REQUEST = re.compile(
+    r"\b(?:не|нельзя) (?:надо |нужно |хочу )?(?:соедин\w*|переключ\w*|перевод\w*|"
+    r"перевед\w*|переда\w*|созда\w*|оформ\w*)\b"
+)
+HANDOFF_CLAIM = re.compile(
+    r"\b(?:передал[аи]?|перевел[аи]?|соединил[аи]?|переключил[аи]?|направил[аи]?|отправил[аи]?)\b.{0,100}"
+    r"\b(?:оператор\w*|специалист\w*|техподдерж\w*|отдел\w*|очеред\w*)\b"
+    r"|\b(?:оператор\w*|специалист\w*) (?:уже )?(?:получил[аи]?|подключил[аи]?ся)\b"
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -51,6 +71,19 @@ logging.basicConfig(
 )
 
 log = logging.getLogger("iris")
+
+
+@lru_cache(maxsize=5)
+def handoff_clip(name):
+    path = Path(__file__).with_name('handoff_audio') / f'{name}.wav'
+    try:
+        with wave.open(str(path), 'rb') as source:
+            if (source.getnchannels(), source.getsampwidth(), source.getframerate()) != (1, 2, AST_RATE):
+                raise ValueError('Expected mono PCM at 8 kHz')
+            return audioop.lin2alaw(source.readframes(source.getnframes()), 2)
+    except (OSError, EOFError, ValueError, wave.Error) as error:
+        log.warning('IRIS handoff clip %s unavailable: %s', name, type(error).__name__)
+        return b''
 
 
 class Call:
@@ -92,6 +125,10 @@ class Call:
         self.summary_response = None
         self.awaiting_summary = None
         self.retried_summary_version = None
+        self.awaiting_handoff_message = None
+        self.handoff_response = None
+        self.handoff_message_retried = False
+        self.prompt_task = None
         self.output_transcript = ""
         self.tool_rounds = 0
         self.pending_spoken = None
@@ -107,8 +144,10 @@ class Call:
         self.core_queue_task = None
         self.browser_task = None
         self.browser_operator = None
-        self.fallback_transfer_requested = False
-        self.fallback_should_queue = False
+        self.connect_operator = False
+        self.turn_operator_request = False
+        self.last_issue = ""
+        self.use_handoff_clips = False
         self.transfer_lock = asyncio.Lock()
         self.pin_lock = asyncio.Lock()
 
@@ -276,7 +315,9 @@ class Call:
             greeting_instruction, studio_instructions, call_instructions,
         )))
         await self.send_ws({"type": "session.update", "session": session})
-        await asyncio.wait_for(self.wait_for_session(session["instructions"]), timeout=12)
+        active_session = await asyncio.wait_for(self.wait_for_session(session["instructions"]), timeout=12)
+        voice = ((active_session.get("audio") or {}).get("output") or {})
+        self.use_handoff_clips = (voice.get("voice"), voice.get("role")) == ("vera", "casual")
         if greeting_instruction:
             await self.send_ws({
                 "type": "conversation.item.create",
@@ -383,6 +424,9 @@ class Call:
                 if self.awaiting_summary and self.awaiting_summary[0] == self.epoch:
                     self.summary_response = (self.active_response_id, self.awaiting_summary[1])
                     self.awaiting_summary = None
+                if self.awaiting_handoff_message and self.awaiting_handoff_message[0] == self.epoch:
+                    self.handoff_response = (self.active_response_id, self.awaiting_handoff_message[1])
+                    self.awaiting_handoff_message = None
             elif kind == "response.output_audio_transcript.done" and event.get("response_id") == self.active_response_id:
                 self.output_transcript = event.get("transcript") or ""
             elif kind == "response.output_audio.delta":
@@ -393,6 +437,16 @@ class Call:
                           "conversation.item.input_audio_transcription.failed"):
                 if self.transcript and not self.transcript.done() and event.get("item_id") == self.user_item_id:
                     text = event.get("transcript") or ""
+                    words = consent_words(text)
+                    self.turn_operator_request = bool(OPERATOR_REQUEST.search(words)) and not CANCEL_REQUEST.search(words)
+                    if self.turn_operator_request:
+                        self.connect_operator = True
+                    elif CANCEL_REQUEST.search(words):
+                        self.connect_operator = False
+                    if not self.turn_operator_request and re.search(
+                        r"\b(?:интернет\w*|вай фай|wi fi|роутер\w*|жалоб\w*|подключени\w*|тариф\w*)\b", words,
+                    ):
+                        self.last_issue = text
                     self.transcript.set_result(text)
                     if text and not self.context.collecting_pin:
                         self.track(self.context.request("transcript", role="user", text=text))
@@ -417,6 +471,9 @@ class Call:
         self.pending_spoken = None
         self.awaiting_summary = None
         self.summary_response = None
+        self.awaiting_handoff_message = None
+        self.handoff_response = None
+        self.turn_operator_request = False
         self.down_state = None
         if response_id:
             await self.send_ws({"type": "response.cancel", "response_id": response_id})
@@ -453,11 +510,13 @@ class Call:
         response_id = response.get("id")
         if response_id != self.active_response_id or self.current_epoch != self.epoch:
             return
-        self.active_response_id = None
         version = self.context.version
         is_summary = self.summary_response == (response_id, version)
+        handoff_message = self.handoff_response[1] if self.handoff_response and self.handoff_response[0] == response_id else None
+        held_audio = self.hold_audio(response_id)
+        self.active_response_id = None
         if response.get("status") != "completed":
-            if is_summary and response_id == self.audio_response_id:
+            if held_audio and response_id == self.audio_response_id:
                 self.outbuf.clear()
             return
         text = self.output_transcript
@@ -468,11 +527,12 @@ class Call:
         items = [item for item in response.get("output", []) if item.get("type") == "function_call" and item.get("call_id")]
         has_complete_audio = bool(text) and response_id == self.audio_response_id and not self.audio_clipped
         if is_summary:
-            question = CONSENT_QUESTION.search(text) if has_complete_audio else None
-            prefix_words = consent_words(text[:question.start()]) if question else ""
-            matched = bool(self.context.summary) and self.context.summary in consent_words(text)
-            asked = question is not None and prefix_words == self.context.summary
-            log.info("IRIS CONSENT AUDIO: question=%s summary=%s", asked, matched)
+            if self.connect_operator:
+                asked = has_complete_audio and consent_words(text) == consent_words(HANDOFF_QUESTION)
+            else:
+                question = CONSENT_QUESTION.search(text) if has_complete_audio else None
+                asked = question is not None and consent_words(text[:question.start()]) == self.context.summary
+            log.info("IRIS CONSENT AUDIO: question=%s live_handoff=%s", asked, self.connect_operator)
             if asked:
                 self.pending_prompt = (self.epoch, version)
             else:
@@ -482,21 +542,37 @@ class Call:
                     self.retried_summary_version = version
                     self.track(self.retry_ticket_summary(self.epoch, version))
                     return
+        if handoff_message and (not has_complete_audio or consent_words(text) != consent_words(handoff_message)):
+            self.outbuf.clear()
+            has_complete_audio = False
+            if not items and not self.handoff_message_retried:
+                self.handoff_message_retried = True
+                self.track(self.repeat_handoff_message(self.epoch, handoff_message))
+                return
+        elif held_audio and not is_summary and not handoff_message and HANDOFF_CLAIM.search(consent_words(text)):
+            self.outbuf.clear()
+            has_complete_audio = False
+            log.info("IRIS blocked an unconfirmed handoff statement")
         if has_complete_audio and (not is_summary or self.pending_prompt is not None):
             self.pending_spoken = (self.epoch, text)
         if items:
             self.tool_rounds += 1
             self.track(self.finish_tools(items, self.epoch, self.user_item_id, self.transcript))
-        elif self.core_active is not None and self.tool_rounds == 0 and self.transcript is not None:
+        elif not is_summary and not handoff_message and self.tool_rounds == 0 and self.transcript is not None:
             self.track(self.complete_ticket_turn(self.epoch, self.user_item_id, self.transcript))
+
+    async def repeat_handoff_message(self, epoch, message):
+        if epoch != self.epoch or self.transferred or self.closed or self.stopping.is_set():
+            return
+        await self.voice_transfer_message(message, epoch)
+        if epoch == self.epoch and not self.transferred and not self.closed:
+            await self.send_ws({"type": "response.create"})
 
     async def retry_ticket_summary(self, epoch, version):
         if (epoch != self.epoch or version != self.context.version or self.closed
                 or self.stopping.is_set() or self.active_response_id is not None):
             return
         await self.voice_ticket_summary(epoch)
-        if epoch == self.epoch and not self.closed:
-            await self.send_ws({"type": "response.create"})
 
     async def complete_ticket_turn(self, epoch, item_id, transcription):
         try:
@@ -509,21 +585,30 @@ class Call:
             raise
         if epoch != self.epoch or self.closed or self.stopping.is_set() or not item_id or not text:
             return
-        if self.fallback_transfer_requested and self.context.prompt_epoch == epoch - 1 and is_affirmative(text):
-            item = {"name": "confirm_ticket", "call_id": f"consent:{item_id}"}
-            self.confirm_task = asyncio.create_task(self.confirm_and_sync(item, epoch, item_id, text))
-            result = await asyncio.shield(self.confirm_task)
-            if result["status"] == "saved" and epoch == self.epoch:
-                await self.queue_after_fallback(epoch)
-            return
-        if self.context.version is not None or self.context.saved or self.context.collecting_pin:
-            return
-
         words = consent_words(text)
-        transfer = re.search(r"\b(?:соедините|переключите|переведите|позовите) (?:меня )?(?:с |на |в )?(?:живым )?(?:оператор\w*|специалист\w*|техподдерж\w*|техническ\w* поддерж\w*)\b", words)
-        ticket = re.search(r"\b(?:оформите|создайте|зарегистрируйте|оставьте) (?:мне )?(?:заявку|обращение)\b", words)
-        if not (transfer or ticket) or re.search(r"\b(?:не|нельзя) (?:надо |нужно |хочу )?(?:соедин\w*|переключ\w*|перевод\w*|переда\w*|созда\w*|оформ\w*)\b", words):
+        transfer = OPERATOR_REQUEST.search(words) and not CANCEL_REQUEST.search(words)
+        if transfer:
+            self.connect_operator = True
+        if self.context.saved:
+            if transfer:
+                await self.announce_transfer(epoch, await self.transfer(self.context.saved))
             return
+        if self.context.version is not None:
+            prompt_played = self.context.prompt_epoch == epoch - 1
+            prompt_marking = self.prompt_task is not None and not self.prompt_task.done()
+            if is_affirmative(text) and (prompt_played or prompt_marking):
+                item = {"name": "confirm_ticket", "call_id": f"consent:{item_id}"}
+                result = await self.confirm_ticket(item, epoch, item_id, text)
+                if result["status"] != "confirmation_required":
+                    await self.announce_transfer(epoch, await self.confirmed_result(result))
+            elif transfer:
+                await self.voice_ticket_summary(epoch)
+            return
+        ticket = re.search(r"\b(?:оформите|создайте|зарегистрируйте|оставьте) (?:мне )?(?:заявку|обращение)\b", words)
+        if not (transfer or ticket) or CANCEL_REQUEST.search(words) or self.context.collecting_pin:
+            return
+        description = self.last_issue if transfer and self.last_issue and len(words.split()) <= 9 else text
+        words = consent_words(description + " " + text)
         if re.search(r"\b(?:жалоб\w*|претензи\w*|компенсаци\w*|повторное обращение)\b", words):
             department, category = "critical_issues", "complaint"
             summary = "Вы хотите, чтобы специалист разобрал ваше обращение."
@@ -533,48 +618,80 @@ class Call:
         elif re.search(r"\b(?:интернет\w*|вай фай|wi fi|роутер\w*|техподдерж\w*|техническ\w* поддерж\w*)\b", words):
             department, category = "technical_support", "connection_check"
             summary = "Вам нужна помощь технической поддержки."
-            if "пропал интернет на всех устройствах" in words:
+            if "интернет пропал на всех устройствах" in words or "пропал интернет на всех устройствах" in words:
                 summary = "Вы сообщили, что интернет пропал на всех устройствах."
+        elif transfer:
+            department, category = "technical_support", "connection_check"
+            summary = "Абонент попросил соединить его с оператором."
         else:
             return
-        description = text.strip()[:280].rstrip(" .,!?") + "."
+        description = description.strip()[:280].rstrip(" .,!?") + "."
         draft = await self.context.handle_tool("prepare_ticket", {
             "department": department, "category": category,
             "description": description, "spoken_description": summary,
         }, epoch, item_id, text, self.transfer)
         if draft["status"] == "draft" and epoch == self.epoch and not self.closed:
-            self.fallback_transfer_requested = True
-            self.fallback_should_queue = transfer is not None
             self.outbuf.clear()
             self.pending_spoken = None
             log.info("IRIS DRAFT DEPARTMENT: %s", department)
             await self.voice_ticket_summary(epoch)
+
+    async def confirmed_result(self, result):
+        if result["status"] == "saved":
+            if self.connect_operator and not self.stopping.is_set():
+                return await self.transfer(self.context.saved)
+            return result
+        return {"status": "save_unavailable"}
+
+    async def announce_transfer(self, epoch, result):
+        status = result["status"]
+        log.info("IRIS HANDOFF RESULT: %s", status)
+        if epoch == self.epoch and not self.closed and not self.transferred and status in TRANSFER_MESSAGES:
+            if self.play_handoff_clip(status, TRANSFER_MESSAGES[status], epoch):
+                return
+            self.handoff_message_retried = False
+            await self.voice_transfer_message(TRANSFER_MESSAGES[status], epoch)
             await self.send_ws({"type": "response.create"})
 
-    async def queue_after_fallback(self, epoch):
-        result = {"status": "saved"}
-        if self.fallback_should_queue:
-            result = await self.transfer(self.context.saved)
-        if epoch != self.epoch or self.closed or self.transferred:
-            return
-        status = result["status"]
-        message = TRANSFER_MESSAGES.get(status, TRANSFER_MESSAGES["transfer_unavailable"])
-        log.info("IRIS TOOL transfer_to_department: %s", status)
-        await self.voice_transfer_message(message)
-        await self.send_ws({"type": "response.create"})
+    def play_handoff_clip(self, name, text, epoch):
+        if not self.use_handoff_clips:
+            return False
+        audio = handoff_clip(name)
+        if not audio:
+            return False
+        self.outbuf[:] = audio
+        self.played_bytes = 0
+        self.tracked_item = None
+        self.pending_spoken = (epoch, text)
+        return True
 
-    async def voice_transfer_message(self, message):
+    async def voice_transfer_message(self, message, epoch):
+        self.outbuf.clear()
+        self.pending_spoken = None
+        self.awaiting_handoff_message = (epoch, message)
         await self.send_ws({"type": "conversation.item.create", "item": {
             "type": "message", "role": "system", "content": [{"type": "input_text", "text":
                 f"Следующую реплику произнеси дословно. «{message}»"}],
         }})
 
     async def voice_ticket_summary(self, epoch):
+        self.outbuf.clear()
+        self.pending_spoken = None
+        if self.connect_operator:
+            question = HANDOFF_QUESTION
+            if self.play_handoff_clip("consent", question, epoch):
+                self.pending_prompt = (epoch, self.context.version)
+                log.info("IRIS CONSENT AUDIO: using fixed live handoff question")
+                return
+        else:
+            question = f"{self.context.summary_text} Передать обращение специалисту?"
+        self.awaiting_summary = (epoch, self.context.version)
         await self.send_ws({"type": "conversation.item.create", "item": {
             "type": "message", "role": "system", "content": [{"type": "input_text", "text":
-                f"В следующем ответе произнеси только следующий текст дословно. Дождись отдельной реплики клиента. «{self.context.summary_text} Передать обращение специалисту?»"}],
+                f"Произнеси только эту реплику дословно. Дождись отдельного ответа. «{question}»"}],
         }})
-        self.awaiting_summary = (epoch, self.context.version)
+        if epoch == self.epoch and not self.closed:
+            await self.send_ws({"type": "response.create"})
 
     def track(self, coroutine):
         task = asyncio.create_task(coroutine)
@@ -590,34 +707,53 @@ class Call:
 
     async def finish_tools(self, items, epoch, user_item_id, transcription):
         summary = False
-        transfer_message = None
+        handoff_result = None
+        consent_result = None
+        transcript = ""
+        live_consent = (self.connect_operator and self.context.version is not None and not self.context.saved
+                        and (self.context.prompt_epoch == epoch - 1
+                             or (self.prompt_task is not None and not self.prompt_task.done())))
+        if transcription is not None and (live_consent or any(
+                item.get("name") in ("prepare_ticket", "confirm_ticket") for item in items)):
+            try:
+                transcript = await asyncio.wait_for(asyncio.shield(transcription), timeout=3)
+            except TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                if transcription.cancelled():
+                    return
+                raise
+        if live_consent and is_affirmative(transcript):
+            item = {"name": "confirm_ticket", "call_id": f"consent:{user_item_id}"}
+            consent_result = await self.confirm_ticket(item, epoch, user_item_id, transcript)
+            if consent_result["status"] != "confirmation_required":
+                handoff_result = await self.confirmed_result(consent_result)
         for item in items:
-            transcript = ""
-            if item.get("name") == "confirm_ticket" and transcription is not None:
-                try:
-                    transcript = await asyncio.wait_for(asyncio.shield(transcription), timeout=3)
-                except asyncio.TimeoutError:
-                    pass
-                except asyncio.CancelledError:
-                    if transcription.cancelled():
-                        return
-                    raise
+            name = item.get("name")
             if epoch != self.epoch or self.closed:
                 return
-            if item.get("name") == "confirm_ticket" and self.core_active is not None:
-                if self.confirm_task is None or self.confirm_task.done():
-                    self.confirm_task = asyncio.create_task(self.confirm_and_sync(item, epoch, user_item_id, transcript))
-                result = await asyncio.shield(self.confirm_task)
+            if consent_result is not None and name in ("confirm_ticket", "prepare_ticket", "transfer_to_department"):
+                result = handoff_result if name == "transfer_to_department" and handoff_result else consent_result
+            elif name == "confirm_ticket":
+                result = await self.confirm_ticket(item, epoch, user_item_id, transcript)
+                if result["status"] != "confirmation_required" and handoff_result is None:
+                    handoff_result = await self.confirmed_result(result)
+            elif name == "transfer_to_department" and handoff_result and self.connect_operator:
+                result = handoff_result
+            elif name == "transfer_to_department" and not self.context.saved and self.context.version is not None:
+                self.connect_operator = True
+                result = {"status": "confirmation_required"}
             else:
                 result = await self.context.run_tool(item, epoch, user_item_id, transcript, self.transfer)
-            log.info("IRIS TOOL %s: %s", item.get("name"), result["status"])
+            log.info("IRIS TOOL %s: %s", name, result["status"])
             if result["status"] == "draft":
+                if not CANCEL_REQUEST.search(consent_words(transcript)):
+                    self.connect_operator |= result.get("connect_operator", False)
                 log.info("IRIS DRAFT DEPARTMENT: %s", result["department"])
-            if result["status"] == "draft" or (result["status"] == "confirmation_required" and
-                                                   item.get("name") == "confirm_ticket" and self.context.version):
+            if result["status"] == "draft" or (result["status"] == "confirmation_required" and self.context.version):
                 summary = True
-            if item.get("name") == "transfer_to_department":
-                transfer_message = TRANSFER_MESSAGES.get(result["status"])
+            if name == "transfer_to_department" and result["status"] in TRANSFER_MESSAGES:
+                handoff_result = result
             if self.transferred:
                 return
             await self.send_ws({"type": "conversation.item.create", "item": {
@@ -628,11 +764,13 @@ class Call:
             if self.tool_rounds >= 8:
                 log.warning("IRIS WAITING FOR NEW INPUT AFTER TOOL LIMIT")
                 return
-            if transfer_message:
-                await self.voice_transfer_message(transfer_message)
-            elif summary:
+            if handoff_result:
+                await self.announce_transfer(epoch, handoff_result)
+                return
+            if summary:
                 await self.voice_ticket_summary(epoch)
-            await self.send_ws({"type": "response.create"})
+            else:
+                await self.send_ws({"type": "response.create"})
 
     async def on_digit(self, digit):
         async with self.pin_lock:
@@ -652,9 +790,18 @@ class Call:
         }})
         await self.send_ws({"type": "response.create"})
 
+    async def confirm_ticket(self, item, epoch, user_item_id, transcript):
+        if self.prompt_task is not None and not self.prompt_task.done():
+            await asyncio.shield(self.prompt_task)
+        if epoch != self.epoch or self.closed:
+            return {"status": "confirmation_required"}
+        if self.confirm_task is None or self.confirm_task.done():
+            self.confirm_task = asyncio.create_task(self.confirm_and_sync(item, epoch, user_item_id, transcript))
+        return await asyncio.shield(self.confirm_task)
+
     async def confirm_and_sync(self, item, epoch, user_item_id, transcript):
         result = await self.context.run_tool(item, epoch, user_item_id, transcript, self.transfer)
-        if result["status"] == "saved" and self.core_ticket_task is None:
+        if result["status"] == "saved" and self.core_active is not None and self.core_ticket_task is None:
             self.core_ticket_task = asyncio.create_task(self.sync_ticket(self.context.saved))
         return result
 
@@ -679,7 +826,7 @@ class Call:
                 if ticket is not None and not self.stopping.is_set():
                     call_id = await self.core_active
                     queued = await self.ari.core.request_operator(call_id, saved)
-                    if queued is not None:
+                    if queued and queued.get("state") in ("waiting", "offered", "connecting"):
                         if browser:
                             self.ari.browser_calls[call_id] = self
                         self.core_queue_task = self.track(self.run_operator_queue(call_id, saved))
@@ -842,6 +989,15 @@ class Call:
                     if media_detached and not self.closed:
                         await self.ari.rest("POST", f"/bridges/{self.bridge_id}/addChannel", channel=self.em_id)
 
+    def hold_audio(self, response_id):
+        return response_id is not None and (
+            self.summary_response == (response_id, self.context.version)
+            or (self.handoff_response and self.handoff_response[0] == response_id)
+            or self.turn_operator_request
+            or (self.connect_operator and self.context.version is not None and not self.context.saved)
+            or (self.transcript is not None and not self.transcript.done())
+        )
+
     async def to_asterisk(self):
 
         loop = asyncio.get_running_loop()
@@ -854,10 +1010,7 @@ class Call:
 
                     if self.transferred:
                         return
-                    summary_pending = self.active_response_id is not None and self.summary_response == (
-                        self.active_response_id, self.context.version,
-                    )
-                    if self.outbuf and not summary_pending:
+                    if self.outbuf and not self.hold_audio(self.active_response_id):
 
                         frame = bytes(
                             self.outbuf[:FRAME_BYTES]
@@ -886,7 +1039,7 @@ class Call:
                     epoch, version = self.pending_prompt
                     self.pending_prompt = None
                     if epoch == self.epoch and version == self.context.version and self.played_bytes:
-                        self.track(self.mark_summary_spoken(epoch, version))
+                        self.prompt_task = self.track(self.mark_summary_spoken(epoch, version))
                 if not self.outbuf and self.active_response_id is None:
                     self.tracked_item = None
                 next_time = max(next_time + FRAME_MS / 1000, loop.time())
@@ -903,10 +1056,10 @@ class Call:
 
     async def mark_summary_spoken(self, epoch, version):
         await asyncio.sleep(FRAME_MS / 1000)
-        if epoch != self.epoch or version != self.context.version:
+        if self.epoch > epoch + 1 or version != self.context.version:
             return
         result = await self.context.request("mark_spoken", version=version)
-        if result["status"] == "spoken" and epoch == self.epoch and version == self.context.version:
+        if result["status"] == "spoken" and self.epoch <= epoch + 1 and version == self.context.version:
             self.context.prompt_epoch = epoch
             log.info("IRIS CONSENT PROMPT PLAYED")
 

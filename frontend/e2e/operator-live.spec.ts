@@ -41,13 +41,26 @@ test('operator receives an SSE offer and controls the live call while reading hi
     await expect(manager.getByRole('banner').getByText('В реальном времени')).toBeVisible()
     const banner = page.getByRole('region', { name: 'Текущий звонок' })
     const activeCalls = manager.getByRole('region', { name: 'Активные звонки' })
-    const createCall = async (account: string, apartment: string) => {
+    const createCall = async (account: string, apartment: string, withHandoff = false) => {
       const call = await voice(context.request, '/calls', { provider_call_id: 'iris-browser-qa-' + randomUUID() }) as { id: string }
       const path = '/calls/' + call.id
       await voice(context.request, path + '/connected')
       expect(await voice(context.request, path + '/identify', { account_id: account, apartment })).toEqual({ identified: true })
       const message = await voice(context.request, path + '/messages', { event_id: 'consent', speaker: 'customer', text: 'Да, передайте звонок в поддержку.' })
       await voice(context.request, path + '/summary', { event_id: 'summary', summary: 'Учебный звонок. Восстановить связь после оплаты.' })
+      if (withHandoff) {
+        await voice(context.request, path + '/ticket', {
+          handoff: {
+            ticket_id: 'T-QA-' + randomUUID(),
+            customer_request: 'Пропал интернет на всех устройствах',
+            summary: 'Пропал интернет на всех устройствах',
+            customer_report: 'Клиент перезагрузил роутер, связь не восстановилась.',
+            verified_facts: [{ text: 'Услуга активна', source: 'crm', checked_at: new Date().toISOString() }],
+            open_question: 'Проверить индикатор LOS', secondary_questions: [], confirmed_at: new Date().toISOString(),
+          },
+          confirmation_message_id: message.id, department: 'technical_support', account_number: account,
+        })
+      }
       await voice(context.request, path + '/handoff', { event_id: 'handoff', department: 'technical_support', priority: 'high' })
       return { path, messageId: message.id as string }
     }
@@ -93,12 +106,16 @@ test('operator receives an SSE offer and controls the live call while reading hi
     await capture(page, 'operator-customer')
     await page.goBack()
 
-    const { path: second } = await createCall('100042', '42')
+    const { path: second } = await createCall('100042', '42', true)
     await expect(activeCalls.getByText('Анна Петрова', { exact: true })).toBeVisible()
     await expect(banner.getByText('Входящий звонок')).toBeVisible()
+    await expect(banner.getByText('Пропал интернет на всех устройствах')).toBeVisible()
     await capture(page, 'operator-workspace-offer')
     await connectCall(second)
     await expect(page).toHaveURL(new RegExp(first.split('/').at(-1) + '$'))
+    await expect(banner.getByText('Клиент перезагрузил роутер, связь не восстановилась.')).toBeVisible()
+    await expect(banner.getByText(/Услуга активна/)).toBeVisible()
+    await expect(banner.getByText(/Проверить индикатор LOS/)).toBeVisible()
     const hold = page.waitForResponse(response => response.url().endsWith('/control') && response.request().method() === 'POST')
     await banner.getByRole('button', { name: 'Удержание' }).click()
     const holdResponse = await hold

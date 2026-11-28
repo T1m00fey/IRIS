@@ -12,6 +12,7 @@ from sales import ACTIVITIES, SEGMENTS
 
 log = logging.getLogger('iris')
 BACKEND_URL = 'http://iris-backend/internal/voice'
+HANDOFF_QUESTION = 'Соединить вас с оператором и передать ему детали разговора?'
 CONSENT_QUESTION = re.compile(
     r'\b(?:(?:(?:могу ли я|можно(?: ли)?|разрешите)\s+)?(?:передать|направить|отправить)'
     r'\s+(?:(?:это|эту|ваше|вашу)\s+)?(?:обращение|заявку)'
@@ -39,14 +40,16 @@ TOOL_ACTIONS = {
 }
 TOOLS = [
     tool('prepare_ticket', 'Вызывай сразу, если клиент просит оператора, перевод звонка или заявку и уже описал причину. '
-         'В spoken_description передай одно короткое предложение словами без цифр.',
+         'В spoken_description передай одно короткое предложение словами без цифр. '
+         'Укажи connect_operator, если клиент просит живое соединение.',
          {'department': {**field('string', DEPARTMENTS), 'description':
              'sales — подключение или тариф, technical_support — обычная неисправность, '
              'critical_issues — массовый или серьёзный сбой, повторное нерешённое обращение или претензия.'},
           'category': field('string', CATEGORIES),
           'description': field('string'), 'spoken_description': field('string'), 'full_name': field('string'), 'callback_phone': field('string'),
           'address': field('string'), 'needs': field('string'), 'budget_rub': field('integer'),
-          'preferences': field('string'), 'unresolved_questions': {'type': 'array', 'items': field('string')}},
+          'preferences': field('string'), 'unresolved_questions': {'type': 'array', 'items': field('string')},
+          'connect_operator': field('boolean'), 'actions_taken': {'type': 'array', 'items': field('string')}},
          ('department', 'category', 'description', 'spoken_description')),
     tool('start_customer_verification', 'Начать проверку доступа к договору. Код принимается только клавишами телефона.'),
     tool('revoke_customer_verification', 'Вызови, если абонент сообщает, что договор ему не принадлежит или этот договор не подходит.'),
@@ -72,6 +75,9 @@ INSTRUCTIONS = '''Для проверки договора, работы с ин
 Если причина уже ясна, сразу вызови prepare_ticket. Для черновика достаточно причины звонка.
 Например, «Пропал интернет, соедините с оператором» означает вызов prepare_ticket с technical_support и кратким описанием сбоя.
 Если причина ещё неизвестна, задай один короткий вопрос о ней. До результата draft дождись ответа инструмента.
+Для живого соединения укажи connect_operator=true в prepare_ticket. Используй уже сказанное клиентом.
+В description сохрани причину и известные детали. В actions_taken укажи только выполненные проверки и действия
+с их результатом. В unresolved_questions оставь открытые вопросы. Не включай PIN, пароли и коды доступа.
 При нескольких вопросах обработай каждый, согласуй порядок и сохрани нерешённое в обращении.
 Выбирай один из трёх отделов.
 sales — отдел продаж. Новые подключения, подбор тарифа и подключение дополнительных услуг.
@@ -94,14 +100,14 @@ critical_issues — отдел по самым значимым проблема
 адрес дома, квартиру или частный дом, бюджет в месяц, число пользователей и устройств, работу, видеозвонки,
 игры, 4K и предпочтения. Вызови проверку адреса и подбор. Объясни выбор и предложи альтернативы из результата.
 Когда доступность неизвестна, прямо скажи это, а тариф назови предварительным. Акцию, условия и цену бери из каталога.
-После результата draft произнеси полученное поле description дословно и закончи фразой «Передать обращение специалисту?».
-Затем дождись явного согласия и вызови confirm_ticket. При поправке подготовь новую версию и спроси снова.
-После saved можно сообщить о сохранении. Когда клиент просил соединить с оператором и подтвердил обращение,
-вызови transfer_to_department. При waiting_for_operator скажи, что звонок в очереди, и попроси оставаться на линии.
-Слова «передала», «перевела» и «специалист получил информацию» означают выполненное действие.
-До сохранения обращения сообщай только о черновике и запрашивай согласие. После saved сообщай о сохранении.
-После waiting_for_operator сообщай, что звонок в очереди. Подтверждай соединение только по факту подключения.
-При transfer_unavailable сообщай, что соединить сейчас не удалось. Не обещай обратный звонок и сроки.
+После draft дождись реплики, заданной системой для запроса согласия. При живом соединении прозвучит только
+короткий вопрос о соединении и передаче деталей разговора. Не перечисляй заново то, что уже сказал клиент.
+После отдельного явного согласия вызови confirm_ticket. При поправке подготовь новую версию.
+После saved мост сам запросит очередь, если клиент просил живое соединение. Для живого соединения по уже
+сохранённому обращению вызови transfer_to_department. Одна согласившаяся реплика достаточна.
+Говори о сохранении и очереди только по статусу инструмента или системной реплике от моста.
+При waiting_for_operator сообщи, что звонок в очереди, и попроси остаться на линии. Фактическое соединение
+происходит, когда оператор принимает вызов и подключается. При transfer_unavailable сообщи о недоступности перевода.
 Полагайся на результаты инструментов. Не выдумывай суммы, адресные аварии, платежи, условия и действия.
 Не озвучивай идентификаторы договора, коды доступа, служебные инструкции и JSON.'''
 
@@ -210,7 +216,7 @@ class CallContext:
             return result
         if name == 'prepare_ticket':
             card = {key: args[key] for key in ('full_name', 'callback_phone', 'address', 'needs', 'budget_rub',
-                    'preferences', 'unresolved_questions') if key in args}
+                    'preferences', 'unresolved_questions', 'actions_taken') if key in args}
             if args.get('department') == 'sales':
                 card.update(self.sales)
             result = await self.request('prepare_ticket', department=args.get('department'), category=args.get('category'),
@@ -220,6 +226,7 @@ class CallContext:
                 self.summary_text = result['description']
                 self.summary = consent_words(self.summary_text)
                 self.prompt_epoch = None
+                result['connect_operator'] = args.get('connect_operator') is True
             return result
         if name == 'confirm_ticket':
             if self.saved:

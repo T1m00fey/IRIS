@@ -46,8 +46,9 @@ function Elapsed({ since }: { since: string }) {
   return Number.isFinite(seconds) ? timerLabel(seconds) : '—'
 }
 
-function CallBanner({ call, assignment, voiceAvailable, wrapUp, pending, error, transfer, changeTransfer, departmentOptions, runAction, acceptCall, reconnectAudio, browserAudio, browserAudioConnecting, browserAudioConnected, openCurrent }: {
+function CallBanner({ call, brief, assignment, voiceAvailable, wrapUp, pending, error, transfer, changeTransfer, departmentOptions, runAction, acceptCall, reconnectAudio, browserAudio, browserAudioConnecting, browserAudioConnected, openCurrent }: {
   call?: Call
+  brief?: Pick<OperatorCall, 'handoff' | 'crm_checks'>
   assignment: Assignment
   voiceAvailable: boolean
   wrapUp: boolean
@@ -76,6 +77,11 @@ function CallBanner({ call, assignment, voiceAvailable, wrapUp, pending, error, 
   const description = call ? [department, call.account_number && 'Счёт ' + call.account_number].filter(Boolean).join(' · ')
     : wrapUp ? undefined : 'Назначенный системой звонок появится здесь'
   const otherDepartments = departmentOptions.filter(row => row.code !== call?.department)
+  const handoff = brief?.handoff
+  const reason = handoff?.summary || ((offered || openCurrent) ? call?.summary : undefined)
+  const report = handoff?.customer_report === reason ? undefined : handoff?.customer_report
+  const facts = brief?.crm_checks.length ? brief.crm_checks : handoff?.verified_facts
+  const checks = [...(facts?.map(fact => fact.text) ?? []), ...(handoff?.actions_taken ?? [])]
 
   function control(action: 'hold' | 'resume' | 'end') {
     runAction({ path: path + '/control', body: { action, event_id: crypto.randomUUID() } })
@@ -133,6 +139,13 @@ function CallBanner({ call, assignment, voiceAvailable, wrapUp, pending, error, 
         {browserAudio ? 'Подключаем звук' : 'Ожидаем подтверждение Voice'}
       </p>}
     </div>
+    {reason && <div className={styles.bannerSummary}>
+      <strong>Причина звонка</strong>
+      <p>{reason}</p>
+      {report && <p>{report}</p>}
+      {checks.length > 0 && <p><strong>Уже проверено</strong> · {checks.join(' · ')}</p>}
+      {handoff?.open_question && <p><strong>Следующий шаг</strong> · {handoff.open_question}</p>}
+    </div>}
     {error && <p className={'alert ' + styles.bannerError} role="alert">{error.message}</p>}
   </section>
 }
@@ -183,6 +196,14 @@ function CallSummary({ call, detail, expanded, pending, runAction }: {
   </>
 }
 
+function useOperatorCall(callId: string | null | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: ['operator', 'calls', callId],
+    queryFn: ({ signal }) => api<OperatorCall>('/api/v1/operator/calls/' + encodeURIComponent(callId!), { signal }),
+    enabled: Boolean(callId && enabled),
+  })
+}
+
 export function OperatorDesk() {
   const [params, setParams] = useSearchParams()
   const [listChoice, setListTab] = useState<'queue' | 'history'>()
@@ -205,11 +226,15 @@ export function OperatorDesk() {
   const currentCall = data?.calls.find(call => call.id === data.call_id)
   const offered = currentAssignment?.state === 'offered' && currentAssignment.call_id === selected
   const preview = [...(data?.calls ?? []), ...(data?.history ?? [])].find(call => call.id === selected)
-  const detail = useQuery({
-    queryKey: ['operator', 'calls', selected],
-    queryFn: ({ signal }) => api<OperatorCall>('/api/v1/operator/calls/' + encodeURIComponent(selected!), { signal }),
-    enabled: Boolean(data && selected && !offered),
-  })
+  const detail = useOperatorCall(selected, Boolean(data && !offered))
+  const currentIsSelected = selected === currentAssignment?.call_id
+  const currentDetail = useOperatorCall(
+    currentAssignment?.call_id,
+    Boolean(currentAssignment && currentAssignment.state !== 'offered' && !currentIsSelected),
+  )
+  const brief = currentAssignment?.state === 'offered' || (currentIsSelected && tab === 'context')
+    ? undefined
+    : currentIsSelected ? detail.data : currentDetail.data
   const call = offered ? preview : detail.data ?? preview
   const customer = useQuery({
     queryKey: ['operator', 'customers', call?.customer_id],
@@ -300,7 +325,7 @@ export function OperatorDesk() {
         </p>}
       </section>
 
-      <CallBanner call={currentCall} assignment={currentAssignment} voiceAvailable={data.voice_available}
+      <CallBanner call={currentCall} brief={brief} assignment={currentAssignment} voiceAvailable={data.voice_available}
         wrapUp={data.employee.status === 'wrap_up'} pending={action.isPending} error={audioError ? new Error(audioError) : action.error}
         acceptCall={acceptCall} reconnectAudio={reconnectAudio} browserAudio={browserAudio}
         browserAudioConnected={currentAudio?.status === 'connected'} browserAudioConnecting={audioConnecting}
@@ -321,7 +346,7 @@ export function OperatorDesk() {
         <div className={styles.contextBody}>
           {tab === 'context' && <>
             {call ? <CallSummary key={call.id} call={call} detail={offered ? undefined : detail.data}
-              expanded={prefs.data?.summary_expanded !== false} pending={action.isPending} runAction={action.mutate} />
+              expanded={Boolean(currentAssignment && currentIsSelected) || prefs.data?.summary_expanded !== false} pending={action.isPending} runAction={action.mutate} />
               : !selected && <p className="inline-empty">Контекст появится после выбора звонка</p>}
             {selected && !offered && detail.isPending && <p className="inline-empty" role="status">Загрузка контекста…</p>}
             {detail.isError && !offered && <p className="alert" role="alert">{detail.error.message}</p>}

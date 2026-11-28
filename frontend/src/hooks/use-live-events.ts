@@ -9,8 +9,17 @@ export function useLiveEvents(role: 'operator' | 'manager') {
   const [connection, setConnection] = useState<Connection>('connecting')
   useEffect(() => {
     const resources = role === 'manager' ? managerResources : ['operator']
+    const pendingResources = new Set<string>()
+    let refreshTimer: number | undefined
     const invalidate = (keys: string[]) => {
-      for (const resource of keys) void client.invalidateQueries({ queryKey: [resource] })
+      keys.forEach(key => pendingResources.add(key))
+      if (refreshTimer !== undefined) return
+      // A single call transition can emit several events in the same SSE poll.
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined
+        for (const resource of pendingResources) void client.invalidateQueries({ queryKey: [resource] })
+        pendingResources.clear()
+      }, 40)
     }
     let stream: EventSource | undefined
     let live = false
@@ -42,7 +51,11 @@ export function useLiveEvents(role: 'operator' | 'manager') {
       setConnection('polling')
     }
     const timer = window.setInterval(() => { if (!live) invalidate(resources) }, 5000)
-    return () => { stream?.close(); window.clearInterval(timer) }
+    return () => {
+      stream?.close()
+      window.clearInterval(timer)
+      window.clearTimeout(refreshTimer)
+    }
   }, [client, role])
   return connection
 }
