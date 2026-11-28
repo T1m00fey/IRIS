@@ -538,6 +538,24 @@ class ContactCenterTest(TestCase):
         self.voice("POST", path + f"/commands/{command['id']}/ack", expected=409)
         self.voice("POST", path + f"/assignments/{offer['id']}/connected", expected=409)
 
+    def test_demo_operator_receives_calls_across_departments(self):
+        self.stop_api()
+        self.env["IRIS_DEMO_OPERATOR_ID"] = "operator_1"
+        self.start_api()
+        headers = self.browser_session("operator")
+        path = "/api/v1/operator/workspace"
+        self.request("PATCH", "/api/v1/operator/status", headers=headers, payload={"status": "available"})
+        for department in ("connection", DEPARTMENT):
+            with self.subTest(department=department):
+                call, call_path = self.start_call(f"provider/demo-{department}")
+                entry = self.handoff(call_path, department=department)
+                self.assertEqual((entry["department"], entry["state"]), (department, "offered"))
+                workspace = self.request("GET", path, headers=headers)
+                self.assertEqual(workspace["employee"]["department"], DEPARTMENT)
+                self.assertEqual(workspace["assignment"]["employee_id"], "operator_1")
+                self.assertEqual(workspace["assignment"]["call_id"], call["id"])
+                self.finish(call_path)
+
     def test_routing_uses_priority_skill_shift_and_longest_available(self):
         self.operator("PATCH", "/profile/status", payload={"status": "paused"})
         self.move_second_operator()

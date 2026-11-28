@@ -29,6 +29,12 @@ def enabled() -> bool:
     return os.getenv("IRIS_CONTACT_CENTER", "1") == "1"
 
 
+def demo_operator_id() -> str | None:
+    if os.getenv("IRIS_DEMO") == "1":
+        return os.getenv("IRIS_DEMO_OPERATOR_ID", "").strip() or None
+    return None
+
+
 def timeout(name: str, default: int) -> timedelta:
     return timedelta(seconds=max(1, int(os.getenv(name, str(default)))))
 
@@ -190,6 +196,7 @@ def dispatch(db: Session, now: datetime | None = None) -> None:
     )).all()
     candidates = sorted(candidates, key=lambda row: (row[1].available_since if row[1] else row[0].updated_at, row[0].id))
     offer_timeout = timeout("IRIS_ASSIGNMENT_TIMEOUT_SECONDS", 15)
+    demo_operator = demo_operator_id()
     for entry in queued:
         if entry.department not in active_department_codes:
             continue
@@ -202,7 +209,12 @@ def dispatch(db: Session, now: datetime | None = None) -> None:
             )
         }
         for employee, profile in candidates:
-            if employee.id in occupied or employee.department != entry.department:
+            if employee.id in occupied:
+                continue
+            if demo_operator is not None:
+                if employee.id != demo_operator:
+                    continue
+            elif employee.department != entry.department:
                 continue
             if entry.target_employee_id is not None and employee.id != entry.target_employee_id:
                 continue
@@ -475,7 +487,11 @@ def list_queue(db: Session, employee_id: str) -> list[QueueEntry]:
     employee, _ = _employee(db, employee_id)
     now = utc_now()
     dispatch(db, now)
-    return [_queue_data(record, now, index) for index, record in enumerate(_waiting(db, employee.department), 1)]
+    demo_operator = demo_operator_id()
+    if demo_operator and employee_id != demo_operator:
+        return []
+    department = None if demo_operator else employee.department
+    return [_queue_data(record, now, index) for index, record in enumerate(_waiting(db, department), 1)]
 
 
 def list_team(db: Session, employee_id: str) -> list[EmployeeProfile]:

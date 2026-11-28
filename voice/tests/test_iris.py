@@ -213,13 +213,61 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         call.summary_response = ('response', 1)
         call.output_transcript = 'Нет интернета. Передать обращение специалисту?'
         payload = base64.b64encode(bytes(640)).decode()
+        call.retry_ticket_summary = AsyncMock()
         with patch('realtime_bridge.MAX_PLAYBACK_BYTES', 160):
             call.buffer_audio({'response_id': 'response', 'item_id': 'item', 'delta': payload})
             call.buffer_audio({'response_id': 'response', 'item_id': 'item', 'delta': payload})
         call.on_response_done({'id': 'response', 'status': 'completed'})
-        self.assertEqual(len(call.outbuf), 160)
+        self.assertEqual(len(call.outbuf), 0)
         self.assertTrue(call.audio_clipped)
         self.assertIsNone(call.pending_prompt)
+        await asyncio.gather(*call.tool_tasks)
+
+    async def test_alternate_consent_question_requires_the_matching_summary(self):
+        for spoken, expected in (
+            ('Нет интернета. Могу ли я направить вашу заявку оператору? Пожалуйста, оставайтесь на линии.', (0, 1)),
+            ('Нет интернета. Можно передать вашу заявку в техподдержку?', (0, 1)),
+            ('Роутер отключён. Можно передать заявку оператору?', None),
+            ('Я уже передала информацию оператору. Нет интернета. Передать обращение специалисту?', None),
+            ('Нет интернета. Я обещаю передать заявку специалисту.', None),
+        ):
+            with self.subTest(spoken=spoken):
+                call = Call(SimpleNamespace(backend=None), 'fixture', None)
+                call.context.version = 1
+                call.context.summary = 'нет интернета'
+                call.active_response_id = call.audio_response_id = 'response'
+                call.current_epoch = 0
+                call.summary_response = ('response', 1)
+                call.output_transcript = spoken
+                call.outbuf.extend(call.silence)
+                call.retry_ticket_summary = AsyncMock()
+
+                call.on_response_done({'id': 'response', 'status': 'completed'})
+                await asyncio.gather(*call.tool_tasks)
+
+                self.assertEqual(call.pending_prompt, expected)
+                self.assertEqual(bool(call.outbuf), expected is not None)
+                self.assertIsNone(call.context.prompt_epoch)
+
+    async def test_summary_missing_consent_question_is_repeated_once(self):
+        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call.send_ws = AsyncMock()
+        call.context.version = 1
+        call.context.summary = 'нет интернета'
+        call.context.summary_text = 'Нет интернета.'
+        call.current_epoch = 0
+        call.output_transcript = 'Нет интернета. Оставайтесь на линии.'
+        for response_id in ('first-response', 'second-response'):
+            call.active_response_id = call.audio_response_id = response_id
+            call.summary_response = (response_id, 1)
+            call.on_response_done({'id': response_id, 'status': 'completed'})
+            await asyncio.gather(*call.tool_tasks)
+
+        instruction, response = [sent.args[0] for sent in call.send_ws.await_args_list]
+        self.assertIn('Нет интернета. Передать обращение специалисту?', instruction['item']['content'][0]['text'])
+        self.assertEqual(response, {'type': 'response.create'})
+        self.assertIsNone(call.pending_prompt)
+        self.assertIsNone(call.context.prompt_epoch)
 
     async def test_consent_waits_for_transcription(self):
         call = Call(SimpleNamespace(backend=None), 'fixture', None)
@@ -291,7 +339,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         call.confirm_and_sync = AsyncMock(return_value={'status': 'saved'})
         call.queue_after_fallback = AsyncMock()
         transcript = asyncio.get_running_loop().create_future()
-        transcript.set_result('Пропал интернет на всех устройствах, оформите заявку и соедините с оператором')
+        transcript.set_result('Пропал интернет на всех устройствах, оформите заявку и соедините в техподдержку')
         call.epoch = 1
         await call.complete_ticket_turn(1, 'request', transcript)
         self.assertTrue(call.fallback_should_queue)
@@ -308,6 +356,24 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await call.complete_ticket_turn(2, 'consent', consent)
         call.confirm_and_sync.assert_awaited_once()
         call.queue_after_fallback.assert_awaited_once_with(2)
+
+    async def test_transfer_tool_reports_queue_and_unavailable_as_distinct_results(self):
+        for status, spoken in (
+            ('waiting_for_operator', 'Обращение сохранено. Звонок в очереди к специалисту. Оставайтесь на линии.'),
+            ('transfer_unavailable', 'Обращение сохранено. Сейчас соединить со специалистом не удалось.'),
+        ):
+            with self.subTest(status=status):
+                call = Call(SimpleNamespace(backend=None), 'fixture', None)
+                call.send_ws = AsyncMock()
+                call.context.run_tool = AsyncMock(return_value={'status': status})
+
+                await call.finish_tools([{'name': 'transfer_to_department', 'call_id': 'tool'}], 0, None, None)
+
+                output, instruction, response = [sent.args[0] for sent in call.send_ws.await_args_list]
+                self.assertEqual(json.loads(output['item']['output']), {'status': status})
+                self.assertEqual(instruction['item']['role'], 'system')
+                self.assertIn(spoken, instruction['item']['content'][0]['text'])
+                self.assertEqual(response, {'type': 'response.create'})
 
     async def test_ari_starts_parallel_calls(self):
         ari = Ari(None, None)

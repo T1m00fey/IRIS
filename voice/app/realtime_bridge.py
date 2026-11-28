@@ -39,6 +39,11 @@ REALTIME_URL = (
 )
 
 MAX_PLAYBACK_BYTES = AST_RATE * 30
+TRANSFER_MESSAGES = {
+    "saved": "Обращение сохранено.",
+    "waiting_for_operator": "Обращение сохранено. Звонок в очереди к специалисту. Оставайтесь на линии.",
+    "transfer_unavailable": "Обращение сохранено. Сейчас соединить со специалистом не удалось.",
+}
 
 logging.basicConfig(
     level=logging.INFO,
@@ -86,6 +91,7 @@ class Call:
         self.pending_prompt = None
         self.summary_response = None
         self.awaiting_summary = None
+        self.retried_summary_version = None
         self.output_transcript = ""
         self.tool_rounds = 0
         self.pending_spoken = None
@@ -392,6 +398,10 @@ class Call:
                         self.track(self.context.request("transcript", role="user", text=text))
             elif kind == "error":
                 log.warning("YANDEX REALTIME ERROR: %s", event.get("error", {}).get("code"))
+        if not (self.transferred or self.stopping.is_set()):
+            failure = self.ws.exception()
+            log.warning("YANDEX REALTIME CLOSED: code=%s error=%s", self.ws.close_code,
+                        type(failure).__name__ if failure else None)
 
     async def on_speech(self, event):
         self.epoch += 1
@@ -444,27 +454,49 @@ class Call:
         if response_id != self.active_response_id or self.current_epoch != self.epoch:
             return
         self.active_response_id = None
+        version = self.context.version
+        is_summary = self.summary_response == (response_id, version)
         if response.get("status") != "completed":
+            if is_summary and response_id == self.audio_response_id:
+                self.outbuf.clear()
             return
         text = self.output_transcript
         if not text:
             text = " ".join(part.get("transcript") or part.get("text") or ""
                             for item in response.get("output", []) if item.get("type") == "message"
                             for part in item.get("content", []))
-        if text and response_id == self.audio_response_id and not self.audio_clipped:
-            self.pending_spoken = (self.epoch, text)
-            if self.summary_response == (response_id, self.context.version):
-                asked = bool(CONSENT_QUESTION.search(text))
-                matched = self.context.summary in consent_words(text)
-                log.info("IRIS CONSENT AUDIO: question=%s summary=%s", asked, matched)
-                if asked and matched:
-                    self.pending_prompt = (self.epoch, self.context.version)
         items = [item for item in response.get("output", []) if item.get("type") == "function_call" and item.get("call_id")]
+        has_complete_audio = bool(text) and response_id == self.audio_response_id and not self.audio_clipped
+        if is_summary:
+            question = CONSENT_QUESTION.search(text) if has_complete_audio else None
+            prefix_words = consent_words(text[:question.start()]) if question else ""
+            matched = bool(self.context.summary) and self.context.summary in consent_words(text)
+            asked = question is not None and prefix_words == self.context.summary
+            log.info("IRIS CONSENT AUDIO: question=%s summary=%s", asked, matched)
+            if asked:
+                self.pending_prompt = (self.epoch, version)
+            else:
+                if response_id == self.audio_response_id:
+                    self.outbuf.clear()
+                if not items and self.retried_summary_version != version:
+                    self.retried_summary_version = version
+                    self.track(self.retry_ticket_summary(self.epoch, version))
+                    return
+        if has_complete_audio and (not is_summary or self.pending_prompt is not None):
+            self.pending_spoken = (self.epoch, text)
         if items:
             self.tool_rounds += 1
             self.track(self.finish_tools(items, self.epoch, self.user_item_id, self.transcript))
         elif self.core_active is not None and self.tool_rounds == 0 and self.transcript is not None:
             self.track(self.complete_ticket_turn(self.epoch, self.user_item_id, self.transcript))
+
+    async def retry_ticket_summary(self, epoch, version):
+        if (epoch != self.epoch or version != self.context.version or self.closed
+                or self.stopping.is_set() or self.active_response_id is not None):
+            return
+        await self.voice_ticket_summary(epoch)
+        if epoch == self.epoch and not self.closed:
+            await self.send_ws({"type": "response.create"})
 
     async def complete_ticket_turn(self, epoch, item_id, transcription):
         try:
@@ -488,7 +520,7 @@ class Call:
             return
 
         words = consent_words(text)
-        transfer = re.search(r"\b(?:соедините|переключите|переведите|позовите) (?:меня )?(?:с |на )?(?:живым )?(?:оператор\w*|специалист\w*|техподдерж\w*|техническ\w* поддерж\w*)\b", words)
+        transfer = re.search(r"\b(?:соедините|переключите|переведите|позовите) (?:меня )?(?:с |на |в )?(?:живым )?(?:оператор\w*|специалист\w*|техподдерж\w*|техническ\w* поддерж\w*)\b", words)
         ticket = re.search(r"\b(?:оформите|создайте|зарегистрируйте|оставьте) (?:мне )?(?:заявку|обращение)\b", words)
         if not (transfer or ticket) or re.search(r"\b(?:не|нельзя) (?:надо |нужно |хочу )?(?:соедин\w*|переключ\w*|перевод\w*|переда\w*|созда\w*|оформ\w*)\b", words):
             return
@@ -526,16 +558,16 @@ class Call:
         if epoch != self.epoch or self.closed or self.transferred:
             return
         status = result["status"]
-        message = {
-            "saved": "Обращение сохранено.",
-            "waiting_for_operator": "Обращение сохранено. Оставайтесь на линии, звонок в очереди к специалисту.",
-        }.get(status, "Обращение сохранено. Сейчас соединить со специалистом не удалось.")
+        message = TRANSFER_MESSAGES.get(status, TRANSFER_MESSAGES["transfer_unavailable"])
         log.info("IRIS TOOL transfer_to_department: %s", status)
+        await self.voice_transfer_message(message)
+        await self.send_ws({"type": "response.create"})
+
+    async def voice_transfer_message(self, message):
         await self.send_ws({"type": "conversation.item.create", "item": {
             "type": "message", "role": "system", "content": [{"type": "input_text", "text":
-                f"Произнеси только этот результат звонящему: {message}"}],
+                f"Следующую реплику произнеси дословно. «{message}»"}],
         }})
-        await self.send_ws({"type": "response.create"})
 
     async def voice_ticket_summary(self, epoch):
         await self.send_ws({"type": "conversation.item.create", "item": {
@@ -558,6 +590,7 @@ class Call:
 
     async def finish_tools(self, items, epoch, user_item_id, transcription):
         summary = False
+        transfer_message = None
         for item in items:
             transcript = ""
             if item.get("name") == "confirm_ticket" and transcription is not None:
@@ -583,6 +616,8 @@ class Call:
             if result["status"] == "draft" or (result["status"] == "confirmation_required" and
                                                    item.get("name") == "confirm_ticket" and self.context.version):
                 summary = True
+            if item.get("name") == "transfer_to_department":
+                transfer_message = TRANSFER_MESSAGES.get(result["status"])
             if self.transferred:
                 return
             await self.send_ws({"type": "conversation.item.create", "item": {
@@ -593,7 +628,9 @@ class Call:
             if self.tool_rounds >= 8:
                 log.warning("IRIS WAITING FOR NEW INPUT AFTER TOOL LIMIT")
                 return
-            if summary:
+            if transfer_message:
+                await self.voice_transfer_message(transfer_message)
+            elif summary:
                 await self.voice_ticket_summary(epoch)
             await self.send_ws({"type": "response.create"})
 
@@ -817,7 +854,10 @@ class Call:
 
                     if self.transferred:
                         return
-                    if self.outbuf:
+                    summary_pending = self.active_response_id is not None and self.summary_response == (
+                        self.active_response_id, self.context.version,
+                    )
+                    if self.outbuf and not summary_pending:
 
                         frame = bytes(
                             self.outbuf[:FRAME_BYTES]
