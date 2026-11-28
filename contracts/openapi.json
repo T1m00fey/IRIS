@@ -7084,6 +7084,10 @@
           "voice_available": {
             "type": "boolean",
             "title": "Voice Available"
+          },
+          "browser_audio_available": {
+            "type": "boolean",
+            "title": "Browser Audio Available"
           }
         },
         "type": "object",
@@ -7095,7 +7099,8 @@
           "history",
           "tickets",
           "waiting_calls",
-          "voice_available"
+          "voice_available",
+          "browser_audio_available"
         ],
         "title": "OperatorWorkspace"
       },

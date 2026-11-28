@@ -102,6 +102,7 @@ class Session:
     draft: dict | None = None
     spoken_version: int | None = None
     saved_id: str | None = None
+    saved_ticket: dict | None = None
     version: int = 0
     transcript: deque = field(default_factory=lambda: deque(maxlen=24))
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -318,8 +319,8 @@ def create_backend(path, catalog_path=None, coverage_path=None):
                 return {'status': 'spoken'}
             return {'status': 'invalid_draft'}
         if action == 'confirm_ticket':
-            if session.saved_id:
-                return {'status': 'saved', 'ticket_id': session.saved_id, 'department': session.draft['department']}
+            if session.saved_ticket is not None:
+                return session.saved_ticket
             consent = body.get('consent')
             if (not session.draft or session.spoken_version != session.draft['version'] or
                     body.get('version') != session.spoken_version or not isinstance(consent, dict) or
@@ -333,7 +334,16 @@ def create_backend(path, catalog_path=None, coverage_path=None):
             if saved is None:
                 return {'status': 'unavailable'}
             session.saved_id = saved
-            return {'status': 'saved', 'ticket_id': saved, 'department': session.draft['department']}
+            unresolved = draft['card'].get('unresolved_questions')
+            session.saved_ticket = {
+                'status': 'saved', 'ticket_id': saved, 'department': draft['department'],
+                'draft': {'description': draft['description'], 'spoken_description': draft['spoken_description'],
+                          'unresolved_questions': [text.strip()[:300] for text in unresolved[:12]
+                                                   if isinstance(text, str) and text.strip()]
+                          if isinstance(unresolved, list) else []},
+                'confirmation': {'item_id': consent['item_id'], 'text': consent['text']},
+            }
+            return session.saved_ticket
         if action == 'transfer_state':
             ticket_id, old, new = (body.get(key) for key in ('ticket_id', 'old', 'new'))
             if not session.saved_id or ticket_id != session.saved_id or not isinstance(old, str) or not isinstance(new, str):

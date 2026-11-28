@@ -31,6 +31,16 @@ TOOL_ACTIONS = {
     'recommend_tariff': 'recommend_tariff', 'check_connection_availability': 'check_connection_availability',
 }
 TOOLS = [
+    tool('prepare_ticket', 'Вызывай сразу, если клиент просит оператора, перевод звонка или заявку и уже описал причину. '
+         'В spoken_description передай одно короткое предложение словами без цифр.',
+         {'department': {**field('string', DEPARTMENTS), 'description':
+             'sales — подключение или тариф, technical_support — обычная неисправность, '
+             'critical_issues — массовый или серьёзный сбой, повторное нерешённое обращение или претензия.'},
+          'category': field('string', CATEGORIES),
+          'description': field('string'), 'spoken_description': field('string'), 'full_name': field('string'), 'callback_phone': field('string'),
+          'address': field('string'), 'needs': field('string'), 'budget_rub': field('integer'),
+          'preferences': field('string'), 'unresolved_questions': {'type': 'array', 'items': field('string')}},
+         ('department', 'category', 'description', 'spoken_description')),
     tool('start_customer_verification', 'Начать проверку доступа к договору. Код принимается только клавишами телефона.'),
     tool('revoke_customer_verification', 'Вызови, если абонент сообщает, что договор ему не принадлежит или этот договор не подходит.'),
     tool('get_customer_details', 'Проверить текущие услуги, тариф договора и статус линии после проверки доступа.'),
@@ -46,24 +56,15 @@ TOOLS = [
           'users': field('integer'), 'devices': field('integer'),
           'activities': {'type': 'array', 'items': field('string', ACTIVITIES)}},
          ('segment', 'address', 'budget_rub', 'users', 'devices', 'activities')),
-    tool('prepare_ticket', 'Вызывай сразу, когда клиент просит оформить обращение и известна его суть. '
-         'В spoken_description передай одно короткое предложение словами без цифр.',
-         {'department': {**field('string', DEPARTMENTS), 'description':
-             'sales — подключение или тариф, technical_support — обычная неисправность, '
-             'critical_issues — массовый или серьёзный сбой, повторное нерешённое обращение или претензия.'},
-          'category': field('string', CATEGORIES),
-          'description': field('string'), 'spoken_description': field('string'), 'full_name': field('string'), 'callback_phone': field('string'),
-          'address': field('string'), 'needs': field('string'), 'budget_rub': field('integer'),
-          'preferences': field('string'), 'unresolved_questions': {'type': 'array', 'items': field('string')}},
-         ('department', 'category', 'description', 'spoken_description')),
     tool('confirm_ticket', 'Сохранить озвученную версию обращения после явного согласия клиента в отдельной реплике.'),
     tool('transfer_to_department', 'Запросить живое соединение для сохранённого обращения после согласия. Отдел берётся из обращения.'),
 ]
 INSTRUCTIONS = '''Для проверки договора, работы с инструментами и передачи обращений применяй правила ниже.
 При расхождении с общими инструкциями используй эти правила работы с данными и инструментами.
-Когда клиент просит оставить заявку, передать обращение или оформить претензию и суть известна, первым действием
-вызови prepare_ticket. До результата draft не озвучивай черновик и не спрашивай согласие на передачу.
-Для черновика достаточно описания проблемы. Имя, адрес и номер договора могут уточнить позже, если клиент их не знает.
+Прямая просьба соединить с оператором, позвать специалиста или создать заявку имеет приоритет перед диагностикой.
+Если причина уже ясна, сразу вызови prepare_ticket. Для черновика достаточно причины звонка.
+Например, «Пропал интернет, соедините с оператором» означает вызов prepare_ticket с technical_support и кратким описанием сбоя.
+Если причина ещё неизвестна, задай один короткий вопрос о ней. До результата draft дождись ответа инструмента.
 При нескольких вопросах обработай каждый, согласуй порядок и сохрани нерешённое в обращении.
 Выбирай один из трёх отделов.
 sales — отдел продаж. Новые подключения, подбор тарифа и подключение дополнительных услуг.
@@ -88,7 +89,8 @@ critical_issues — отдел по самым значимым проблема
 Когда доступность неизвестна, прямо скажи это, а тариф назови предварительным. Акцию, условия и цену бери из каталога.
 После результата draft произнеси полученное поле description дословно и закончи фразой «Передать обращение специалисту?».
 Затем дождись явного согласия и вызови confirm_ticket. При поправке подготовь новую версию и спроси снова.
-После saved можно сообщить о сохранении и предложить соединение, если это уже согласовано, вызови transfer_to_department.
+После saved можно сообщить о сохранении. Когда клиент просил соединить с оператором и подтвердил обращение,
+вызови transfer_to_department. При waiting_for_operator скажи, что звонок в очереди, и попроси оставаться на линии.
 Утверждай, что специалист подключился, только по факту соединения. Если живое соединение недоступно,
 скажи, что обращение сохранено и ожидает обработки, когда Backend вернул saved. Не обещай обратный звонок и сроки.
 Полагайся на результаты инструментов. Не выдумывай суммы, адресные аварии, платежи, условия и действия.
@@ -212,13 +214,14 @@ class CallContext:
             return result
         if name == 'confirm_ticket':
             if self.saved:
-                return self.saved
+                return {key: self.saved[key] for key in ('status', 'ticket_id', 'department')}
             if self.prompt_epoch is None or epoch != self.prompt_epoch + 1 or not user_item_id or not is_affirmative(transcript):
                 return {'status': 'confirmation_required'}
             result = await self.request('confirm_ticket', version=self.version,
                                         consent={'item_id': user_item_id, 'text': transcript})
             if result['status'] == 'saved':
                 self.saved = result
+                return {key: result[key] for key in ('status', 'ticket_id', 'department')}
             return result
         if name == 'transfer_to_department':
             return await transfer(self.saved) if self.saved else {'status': 'confirmation_required'}

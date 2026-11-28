@@ -15,6 +15,7 @@ from app.api.customers import router as customers_router
 from app.api.manager import router as manager_router
 from app.api.operations import router as operations_router
 from app.api.operator import router as operator_router
+from app.api.operator_audio import router as operator_audio_router
 from app.auth import demo_enabled, require_manager
 from app.auth.credentials import seed_auth
 from app.auth.router import router as auth_router
@@ -92,6 +93,7 @@ app.include_router(customers_router, **manager_access)
 app.include_router(manager_router, **manager_access)
 app.include_router(operations_router, **manager_access)
 app.include_router(operator_router)
+app.include_router(operator_audio_router)
 if service.enabled():
     app.include_router(contact_center_router)
     app.include_router(voice_router)

@@ -17,6 +17,7 @@ import { callStatuses, departments, outcomes } from '../../features/operations/l
 import { formatDate, formatDuration, formatNumber } from '../../lib/format'
 import type { Call } from '../../types/operations'
 import { useOperatorWorkspace, type OperatorCall, type OperatorWorkspace } from './data'
+import { useBrowserCallAudio } from './BrowserCallAudio'
 import styles from './OperatorDesk.module.css'
 
 const tabs = [
@@ -45,7 +46,7 @@ function Elapsed({ since }: { since: string }) {
   return Number.isFinite(seconds) ? timerLabel(seconds) : '—'
 }
 
-function CallBanner({ call, assignment, voiceAvailable, wrapUp, pending, error, transfer, changeTransfer, departmentOptions, runAction, openCurrent }: {
+function CallBanner({ call, assignment, voiceAvailable, wrapUp, pending, error, transfer, changeTransfer, departmentOptions, runAction, acceptCall, reconnectAudio, browserAudio, browserAudioConnecting, browserAudioConnected, openCurrent }: {
   call?: Call
   assignment: Assignment
   voiceAvailable: boolean
@@ -56,13 +57,18 @@ function CallBanner({ call, assignment, voiceAvailable, wrapUp, pending, error, 
   changeTransfer: (value: string) => void
   departmentOptions: { code: string; name: string }[]
   runAction: (action: Action) => void
+  acceptCall: () => void
+  reconnectAudio: () => void
+  browserAudio: boolean
+  browserAudioConnecting: boolean
+  browserAudioConnected: boolean
   openCurrent?: () => void
 }) {
   const offered = assignment?.state === 'offered'
-  const connecting = assignment?.state === 'accepted'
-  const connected = assignment?.state === 'connected'
+  const connected = assignment?.state === 'connected' && (!browserAudio || browserAudioConnected)
+  const connecting = assignment?.state === 'accepted' || (assignment?.state === 'connected' && !connected)
   const path = 'assignments/' + encodeURIComponent(assignment?.id ?? '')
-  const disabled = pending || !voiceAvailable
+  const disabled = pending || browserAudioConnecting || !voiceAvailable
   const department = call?.department ? departments[call.department] || call.department : 'Отдел уточняется'
   const status = offered ? 'Входящий звонок' : connecting ? 'Подключение к звонку' : connected ? 'Активный разговор'
     : wrapUp ? 'Постобработка' : call ? callStatuses[call.status] : 'Ожидание'
@@ -94,14 +100,18 @@ function CallBanner({ call, assignment, voiceAvailable, wrapUp, pending, error, 
       </span>}
       {offered && <div className={styles.controls}>
         <Button onClick={() => runAction({ path: path + '/decline' })} disabled={disabled}>Пропустить</Button>
-        <Button variant="primary" onClick={() => runAction({ path: path + '/accept' })} disabled={disabled}>
+        <Button variant="primary" onClick={acceptCall} disabled={disabled}>
           <Phone size={16} aria-hidden="true" />Принять звонок
         </Button>
       </div>}
-      {connected && <div className={styles.controls}>
-        <Button disabled={disabled} onClick={() => control('hold')}>Удержание</Button>
-        <Button disabled={disabled} onClick={() => control('resume')}>Возобновить</Button>
-        {otherDepartments.length > 0 && <>
+      {connecting && browserAudio && !browserAudioConnected && !browserAudioConnecting &&
+        <Button onClick={reconnectAudio} disabled={disabled}>Подключить звук</Button>}
+      {assignment?.state === 'connected' && <div className={styles.controls}>
+        {!browserAudio && <>
+          <Button disabled={disabled} onClick={() => control('hold')}>Удержание</Button>
+          <Button disabled={disabled} onClick={() => control('resume')}>Возобновить</Button>
+        </>}
+        {!browserAudio && otherDepartments.length > 0 && <>
           <select className="field" aria-label="Отдел для перевода звонка" value={transfer} onChange={event => changeTransfer(event.target.value)}>
             <option value="">Отдел для перевода</option>
             {otherDepartments.map(row => <option key={row.code} value={row.code}>{row.name}</option>)}
@@ -119,7 +129,9 @@ function CallBanner({ call, assignment, voiceAvailable, wrapUp, pending, error, 
         <Headset size={16} aria-hidden="true" />Завершить постобработку
       </Button>}
       {!voiceAvailable && <p className={styles.voiceStatus}><VolumeX size={15} aria-hidden="true" />Голосовые функции недоступны</p>}
-      {connecting && <p className="inline-empty" role="status">Ожидаем подтверждение Voice</p>}
+      {connecting && (!browserAudio || browserAudioConnecting) && <p className="inline-empty" role="status">
+        {browserAudio ? 'Подключаем звук' : 'Ожидаем подтверждение Voice'}
+      </p>}
     </div>
     {error && <p className={'alert ' + styles.bannerError} role="alert">{error.message}</p>}
   </section>
@@ -180,11 +192,16 @@ export function OperatorDesk() {
   const [text, setText] = useState('')
   const [transfer, setTransfer] = useState<{ callId?: string; department: string }>({ department: '' })
   const workspace = useOperatorWorkspace()
+  const audio = useBrowserCallAudio()
   const { query: prefs } = usePreferences()
   const client = useQueryClient()
   const data = workspace.data
   const selected = params.get('call') || data?.call_id
   const currentAssignment = data?.assignment ?? null
+  const browserAudio = data?.browser_audio_available === true
+  const currentAudio = audio.state?.assignmentId === currentAssignment?.id ? audio.state : null
+  const audioError = currentAudio?.error
+  const audioConnecting = currentAudio?.status === 'preparing' || currentAudio?.status === 'connecting'
   const currentCall = data?.calls.find(call => call.id === data.call_id)
   const offered = currentAssignment?.state === 'offered' && currentAssignment.call_id === selected
   const preview = [...(data?.calls ?? []), ...(data?.history ?? [])].find(call => call.id === selected)
@@ -202,7 +219,7 @@ export function OperatorDesk() {
   const voiceDepartments = useQuery({
     queryKey: ['operator', 'departments'],
     queryFn: ({ signal }) => api<{ code: string; name: string }[]>('/api/v1/operator/departments', { signal }),
-    enabled: currentAssignment?.state === 'connected' && data?.voice_available === true,
+    enabled: currentAssignment?.state === 'connected' && data?.voice_available === true && !browserAudio,
   })
   const refresh = () => client.invalidateQueries({ queryKey: ['operator'] })
   const action = useMutation({
@@ -232,6 +249,23 @@ export function OperatorDesk() {
     setText('')
     note.reset()
     setParams({ call: id }, { replace: true })
+  }
+
+  function acceptCall() {
+    if (!currentAssignment) return
+    const accept = { path: 'assignments/' + encodeURIComponent(currentAssignment.id) + '/accept' }
+    if (browserAudio) {
+      action.reset()
+      void audio.connect(currentAssignment.id, () => action.mutateAsync(accept))
+    } else {
+      action.mutate(accept)
+    }
+  }
+
+  function reconnectAudio() {
+    if (!currentAssignment) return
+    action.reset()
+    void audio.connect(currentAssignment.id)
   }
 
   function saveNote(event: FormEvent) {
@@ -267,7 +301,9 @@ export function OperatorDesk() {
       </section>
 
       <CallBanner call={currentCall} assignment={currentAssignment} voiceAvailable={data.voice_available}
-        wrapUp={data.employee.status === 'wrap_up'} pending={action.isPending} error={action.error}
+        wrapUp={data.employee.status === 'wrap_up'} pending={action.isPending} error={audioError ? new Error(audioError) : action.error}
+        acceptCall={acceptCall} reconnectAudio={reconnectAudio} browserAudio={browserAudio}
+        browserAudioConnected={currentAudio?.status === 'connected'} browserAudioConnecting={audioConnecting}
         transfer={transfer.callId === currentCall?.id ? transfer.department : ''}
         changeTransfer={department => setTransfer({ callId: currentCall?.id, department })}
         departmentOptions={voiceDepartments.data ?? []} runAction={action.mutate}

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.api import contact_center
 from app.api.operations import stream_events
+from app.api.operator_audio import browser_audio_available
 from app.auth import CurrentUser, require_operator, session_is_active
 from app.core import operations
 from app.core.contact_center import service
@@ -69,6 +70,7 @@ class OperatorWorkspace(BaseModel):
     tickets: list[Ticket]
     waiting_calls: int
     voice_available: bool
+    browser_audio_available: bool
 
 
 class PersonalDay(BaseModel):
@@ -101,7 +103,7 @@ def workspace(employee_id: Operator) -> OperatorWorkspace:
         tickets = operations.list_tickets(db, [contact_center.case_visibility(db, employee_id)], 20, 0, "newest")
     return OperatorWorkspace(
         **context.model_dump(), calls=calls, history=history.items, tickets=tickets.items,
-        waiting_calls=len(waiting), voice_available=voice_available(),
+        waiting_calls=len(waiting), voice_available=voice_available(), browser_audio_available=browser_audio_available(),
     )
 
 

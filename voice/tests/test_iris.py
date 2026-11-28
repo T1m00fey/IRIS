@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 from aiohttp.test_utils import make_mocked_request
 
 from call_context import TOOLS, CallContext
+from core_client import CoreClient
 from db_backend import DEPARTMENTS, Database, create_backend, pin_hash
 from iris_admin import migrate
 from realtime_bridge import Ari, Call
@@ -139,7 +140,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         context = CallContext(None, None)
         context.version = 2
         context.prompt_epoch = 4
-        context.request = AsyncMock(side_effect=[{'status': 'backend_unavailable'}, {'status': 'saved'}])
+        context.request = AsyncMock(side_effect=[{'status': 'backend_unavailable'},
+                                                 {'status': 'saved', 'ticket_id': 'IRIS-TEST', 'department': 'sales'}])
         call = {'name': 'confirm_ticket', 'call_id': 'a'}
         for text in ('Да, но пока не передавайте', 'Нет'):
             self.assertEqual((await context.run_tool(call, 5, 'u', text, None))['status'], 'confirmation_required')
@@ -230,6 +232,82 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         transcription.set_result('Да, всё верно')
         await task
         self.assertEqual(call.context.run_tool.await_args.args[3], 'Да, всё верно')
+
+    async def test_core_registration_does_not_delay_audio_or_cleanup(self):
+        release = asyncio.Event()
+        attached = asyncio.Event()
+
+        async def report(provider_id, phone, connected, finished, *, active, ticket_task):
+            self.assertEqual((provider_id, phone), ('asterisk:fixture', '+70000000001'))
+            await release.wait()
+            self.assertTrue(await connected)
+            self.assertEqual(await finished, 'completed')
+
+        async def attach(call):
+            call.media_attached = True
+            attached.set()
+
+        core = SimpleNamespace(report_call=AsyncMock(side_effect=report))
+        ari = Ari(None, None, core)
+        ari.safe_delete = AsyncMock()
+        channel = {'id': 'fixture', 'caller': {'number': '+70000000001'}}
+        with patch.object(Call, 'start', AsyncMock()), patch.object(Call, 'attach', attach), patch.object(Call, 'close', AsyncMock()):
+            await ari.on_event({'type': 'StasisStart', 'channel': channel})
+            job = ari.jobs['fixture']
+            try:
+                await asyncio.wait_for(attached.wait(), timeout=1)
+                await ari.on_event({'type': 'StasisEnd', 'channel': channel})
+                async with asyncio.timeout(1):
+                    while 'fixture' in ari.calls:
+                        await asyncio.sleep(0)
+                self.assertFalse(job.done())
+                ari.safe_delete.assert_awaited_once_with('/channels/fixture')
+            finally:
+                release.set()
+                await asyncio.wait_for(job, timeout=1)
+        core.report_call.assert_awaited_once()
+
+    async def test_core_retries_connected_at_finish_without_changing_call_outcome(self):
+        client = CoreClient(None, 'http://127.0.0.1:8000', 'test-token')
+        client.post = AsyncMock(side_effect=[{'id': 'call_1'}, None, {'status': 'active'}, {}])
+        loop = asyncio.get_running_loop()
+        connected, finished = loop.create_future(), loop.create_future()
+        connected.set_result(True)
+        finished.set_result('completed')
+
+        await client.report_call('asterisk:fixture', None, connected, finished)
+
+        self.assertEqual([args.args[0] for args in client.post.await_args_list],
+                         ['start', 'connected', 'connected', 'finish'])
+        self.assertEqual(client.post.await_args.args[2], {'status': 'completed', 'outcome': 'unknown'})
+
+    async def test_explicit_operator_request_requires_played_summary_before_saving(self):
+        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call.send_ws = AsyncMock()
+        call.context.request = AsyncMock(return_value={
+            'status': 'draft', 'version': 1, 'department': 'technical_support',
+            'description': 'Вы сообщили, что интернет пропал на всех устройствах.',
+        })
+        call.confirm_and_sync = AsyncMock(return_value={'status': 'saved'})
+        call.queue_after_fallback = AsyncMock()
+        transcript = asyncio.get_running_loop().create_future()
+        transcript.set_result('Пропал интернет на всех устройствах, оформите заявку и соедините с оператором')
+        call.epoch = 1
+        await call.complete_ticket_turn(1, 'request', transcript)
+        self.assertTrue(call.fallback_should_queue)
+        self.assertEqual(call.awaiting_summary, (1, 1))
+        self.assertEqual(call.context.request.await_args.kwargs['spoken_description'],
+                         'Вы сообщили, что интернет пропал на всех устройствах.')
+
+        consent = asyncio.get_running_loop().create_future()
+        consent.set_result('Да, передавайте')
+        call.epoch = 2
+        await call.complete_ticket_turn(2, 'consent', consent)
+        call.confirm_and_sync.assert_not_awaited()
+        call.context.prompt_epoch = 1
+        await call.complete_ticket_turn(2, 'consent', consent)
+        call.confirm_and_sync.assert_awaited_once()
+        call.queue_after_fallback.assert_awaited_once_with(2)
 
     async def test_ari_starts_parallel_calls(self):
         ari = Ari(None, None)

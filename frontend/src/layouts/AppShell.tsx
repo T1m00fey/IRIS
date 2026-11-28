@@ -8,6 +8,7 @@ import { api } from '../api/client'
 import { home, useLogout, usePreferences, useUser } from '../app/session'
 import { useLiveEvents } from '../hooks/use-live-events'
 import { useOperatorWorkspace, workspaceKey } from '../workspaces/operator/data'
+import { BrowserCallAudioProvider } from '../workspaces/operator/BrowserCallAudio'
 import { employeeStatuses } from '../features/operations/labels'
 import type { Dashboard, EmployeeStatus } from '../types/operations'
 
@@ -168,7 +169,9 @@ export function AppShell() {
           {isDesk && <PageHeading title="Рабочее место" subtitle="Обслуживание клиентов и управление звонками" />}
           {changeStatus.isError && <p className="alert" role="alert">{changeStatus.error.message}</p>}
           {setPreference.isError && <p className="alert" role="alert">{setPreference.error.message}</p>}
-          <Outlet />
+          <BrowserCallAudioProvider assignmentId={workspace.data?.assignment?.id}>
+            <Outlet />
+          </BrowserCallAudioProvider>
         </PageHeadingTarget.Provider>
       </main>
     </div>

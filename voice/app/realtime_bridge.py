@@ -4,9 +4,8 @@ import base64
 import json
 import logging
 import os
-import random
+import re
 import socket
-import struct
 import tempfile
 import uuid
 
@@ -22,9 +21,12 @@ from aiohttp import (
     web,
 )
 
+from browser_audio import create_browser_audio_app
 from call_context import CONSENT_QUESTION, CallContext, TOOLS
 from config import settings
-from db_backend import consent_words, create_backend
+from core_client import CoreClient
+from db_backend import consent_words, create_backend, is_affirmative
+from rtp import ALAW_PAYLOAD_TYPE, AST_RATE, FRAME_BYTES, FRAME_MS, FRAME_SAMPLES, RtpProtocol, RtpSender, parse_rtp
 
 
 # Yandex Realtime
@@ -36,16 +38,7 @@ REALTIME_URL = (
     f"?model=gpt://{settings.yc_folder_id}/{MODEL}"
 )
 
-# Asterisk RTP
-AST_RATE = 8000
-FRAME_MS = 20
-FRAME_SAMPLES = AST_RATE * FRAME_MS // 1000
-FRAME_BYTES = FRAME_SAMPLES
-RTP_HEADER_SIZE = 12
 MAX_PLAYBACK_BYTES = AST_RATE * 30
-
-# G.711 A-law has static RTP payload type 8
-ALAW_PAYLOAD_TYPE = 8
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,93 +46,6 @@ logging.basicConfig(
 )
 
 log = logging.getLogger("iris")
-
-
-def parse_rtp(packet):
-    if len(packet) < RTP_HEADER_SIZE:
-        return None
-
-    if packet[0] >> 6 != 2:
-        return None
-
-    offset = 12 + (packet[0] & 0x0F) * 4
-
-    if len(packet) < offset:
-        return None
-
-    if packet[0] & 0x10:
-        if len(packet) < offset + 4:
-            return None
-
-        extension_size = struct.unpack_from(
-            "!H", packet, offset + 2
-        )[0]
-
-        offset += 4 + extension_size * 4
-
-    if offset > len(packet):
-        return None
-
-    end = len(packet)
-
-    if packet[0] & 0x20:
-        padding = packet[-1]
-
-        if padding == 0 or padding > end - offset:
-            return None
-
-        end -= padding
-
-    payload_type = packet[1] & 0x7F
-    payload = packet[offset:end]
-
-    return payload_type, payload
-
-
-class RtpSender:
-
-    def __init__(self):
-        self.sequence = random.randint(0, 65535)
-        self.timestamp = random.randint(0, 0xFFFFFFFF)
-        self.ssrc = random.randint(0, 0xFFFFFFFF)
-        self.first = True
-
-    def packet(self, payload):
-
-        second_byte = ALAW_PAYLOAD_TYPE
-
-        if self.first:
-            second_byte |= 0x80
-            self.first = False
-
-        header = struct.pack(
-            "!BBHII",
-            0x80,
-            second_byte,
-            self.sequence,
-            self.timestamp,
-            self.ssrc
-        )
-
-        self.sequence = (self.sequence + 1) & 0xFFFF
-        self.timestamp = (
-            self.timestamp + FRAME_SAMPLES
-        ) & 0xFFFFFFFF
-
-        return header + payload
-
-
-class RtpProtocol(asyncio.DatagramProtocol):
-
-    def __init__(self):
-        self.queue = asyncio.Queue(maxsize=50)
-
-    def datagram_received(self, data, addr):
-        try:
-            self.queue.put_nowait(data)
-        except asyncio.QueueFull:
-            self.queue.get_nowait()
-            self.queue.put_nowait(data)
 
 
 class Call:
@@ -153,6 +59,7 @@ class Call:
         self.em_id = "em-" + uuid.uuid4().hex
         self.bridge_id = None
         self.media_attached = False
+        self.media_failed = False
 
         self.transport = None
         self.proto = None
@@ -188,6 +95,14 @@ class Call:
         self.operator_ready = asyncio.Event()
         self.operator_id = None
         self.transferred = False
+        self.core_active = None
+        self.confirm_task = None
+        self.core_ticket_task = None
+        self.core_queue_task = None
+        self.browser_task = None
+        self.browser_operator = None
+        self.fallback_transfer_requested = False
+        self.fallback_should_queue = False
         self.transfer_lock = asyncio.Lock()
         self.pin_lock = asyncio.Lock()
 
@@ -548,6 +463,86 @@ class Call:
         if items:
             self.tool_rounds += 1
             self.track(self.finish_tools(items, self.epoch, self.user_item_id, self.transcript))
+        elif self.core_active is not None and self.tool_rounds == 0 and self.transcript is not None:
+            self.track(self.complete_ticket_turn(self.epoch, self.user_item_id, self.transcript))
+
+    async def complete_ticket_turn(self, epoch, item_id, transcription):
+        try:
+            text = await asyncio.wait_for(asyncio.shield(transcription), timeout=3)
+        except TimeoutError:
+            return
+        except asyncio.CancelledError:
+            if transcription.cancelled():
+                return
+            raise
+        if epoch != self.epoch or self.closed or self.stopping.is_set() or not item_id or not text:
+            return
+        if self.fallback_transfer_requested and self.context.prompt_epoch == epoch - 1 and is_affirmative(text):
+            item = {"name": "confirm_ticket", "call_id": f"consent:{item_id}"}
+            self.confirm_task = asyncio.create_task(self.confirm_and_sync(item, epoch, item_id, text))
+            result = await asyncio.shield(self.confirm_task)
+            if result["status"] == "saved" and epoch == self.epoch:
+                await self.queue_after_fallback(epoch)
+            return
+        if self.context.version is not None or self.context.saved or self.context.collecting_pin:
+            return
+
+        words = consent_words(text)
+        transfer = re.search(r"\b(?:соедините|переключите|переведите|позовите) (?:меня )?(?:с |на )?(?:живым )?(?:оператор\w*|специалист\w*|техподдерж\w*|техническ\w* поддерж\w*)\b", words)
+        ticket = re.search(r"\b(?:оформите|создайте|зарегистрируйте|оставьте) (?:мне )?(?:заявку|обращение)\b", words)
+        if not (transfer or ticket) or re.search(r"\b(?:не|нельзя) (?:надо |нужно |хочу )?(?:соедин\w*|переключ\w*|перевод\w*|переда\w*|созда\w*|оформ\w*)\b", words):
+            return
+        if re.search(r"\b(?:жалоб\w*|претензи\w*|компенсаци\w*|повторное обращение)\b", words):
+            department, category = "critical_issues", "complaint"
+            summary = "Вы хотите, чтобы специалист разобрал ваше обращение."
+        elif re.search(r"\b(?:подключить интернет|новое подключение|подобрать тариф|отдел продаж)\b", words):
+            department, category = "sales", "connection_check"
+            summary = "Вы хотите получить консультацию отдела продаж."
+        elif re.search(r"\b(?:интернет\w*|вай фай|wi fi|роутер\w*|техподдерж\w*|техническ\w* поддерж\w*)\b", words):
+            department, category = "technical_support", "connection_check"
+            summary = "Вам нужна помощь технической поддержки."
+            if "пропал интернет на всех устройствах" in words:
+                summary = "Вы сообщили, что интернет пропал на всех устройствах."
+        else:
+            return
+        description = text.strip()[:280].rstrip(" .,!?") + "."
+        draft = await self.context.handle_tool("prepare_ticket", {
+            "department": department, "category": category,
+            "description": description, "spoken_description": summary,
+        }, epoch, item_id, text, self.transfer)
+        if draft["status"] == "draft" and epoch == self.epoch and not self.closed:
+            self.fallback_transfer_requested = True
+            self.fallback_should_queue = transfer is not None
+            self.outbuf.clear()
+            self.pending_spoken = None
+            log.info("IRIS DRAFT DEPARTMENT: %s", department)
+            await self.voice_ticket_summary(epoch)
+            await self.send_ws({"type": "response.create"})
+
+    async def queue_after_fallback(self, epoch):
+        result = {"status": "saved"}
+        if self.fallback_should_queue:
+            result = await self.transfer(self.context.saved)
+        if epoch != self.epoch or self.closed or self.transferred:
+            return
+        status = result["status"]
+        message = {
+            "saved": "Обращение сохранено.",
+            "waiting_for_operator": "Обращение сохранено. Оставайтесь на линии, звонок в очереди к специалисту.",
+        }.get(status, "Обращение сохранено. Сейчас соединить со специалистом не удалось.")
+        log.info("IRIS TOOL transfer_to_department: %s", status)
+        await self.send_ws({"type": "conversation.item.create", "item": {
+            "type": "message", "role": "system", "content": [{"type": "input_text", "text":
+                f"Произнеси только этот результат звонящему: {message}"}],
+        }})
+        await self.send_ws({"type": "response.create"})
+
+    async def voice_ticket_summary(self, epoch):
+        await self.send_ws({"type": "conversation.item.create", "item": {
+            "type": "message", "role": "system", "content": [{"type": "input_text", "text":
+                f"В следующем ответе произнеси только следующий текст дословно. Дождись отдельной реплики клиента. «{self.context.summary_text} Передать обращение специалисту?»"}],
+        }})
+        self.awaiting_summary = (epoch, self.context.version)
 
     def track(self, coroutine):
         task = asyncio.create_task(coroutine)
@@ -576,7 +571,12 @@ class Call:
                     raise
             if epoch != self.epoch or self.closed:
                 return
-            result = await self.context.run_tool(item, epoch, user_item_id, transcript, self.transfer)
+            if item.get("name") == "confirm_ticket" and self.core_active is not None:
+                if self.confirm_task is None or self.confirm_task.done():
+                    self.confirm_task = asyncio.create_task(self.confirm_and_sync(item, epoch, user_item_id, transcript))
+                result = await asyncio.shield(self.confirm_task)
+            else:
+                result = await self.context.run_tool(item, epoch, user_item_id, transcript, self.transfer)
             log.info("IRIS TOOL %s: %s", item.get("name"), result["status"])
             if result["status"] == "draft":
                 log.info("IRIS DRAFT DEPARTMENT: %s", result["department"])
@@ -594,11 +594,7 @@ class Call:
                 log.warning("IRIS WAITING FOR NEW INPUT AFTER TOOL LIMIT")
                 return
             if summary:
-                await self.send_ws({"type": "conversation.item.create", "item": {
-                    "type": "message", "role": "system", "content": [{"type": "input_text", "text":
-                        f"В следующем ответе произнеси только следующий текст дословно. Дождись отдельной реплики клиента. «{self.context.summary_text} Передать обращение специалисту?»"}],
-                }})
-                self.awaiting_summary = (epoch, self.context.version)
+                await self.voice_ticket_summary(epoch)
             await self.send_ws({"type": "response.create"})
 
     async def on_digit(self, digit):
@@ -619,8 +615,143 @@ class Call:
         }})
         await self.send_ws({"type": "response.create"})
 
+    async def confirm_and_sync(self, item, epoch, user_item_id, transcript):
+        result = await self.context.run_tool(item, epoch, user_item_id, transcript, self.transfer)
+        if result["status"] == "saved" and self.core_ticket_task is None:
+            self.core_ticket_task = asyncio.create_task(self.sync_ticket(self.context.saved))
+        return result
+
+    async def sync_ticket(self, saved):
+        call_id = await self.core_active
+        if call_id is None:
+            return None
+        confirmation = saved["confirmation"]
+        return await self.ari.core.save_ticket(
+            call_id, saved, saved["draft"], confirmation["item_id"], confirmation["text"],
+        )
+
     async def transfer(self, saved):
-        endpoint = settings.department_endpoints.get(saved["department"])
+        browser = settings.browser_audio_port > 0
+        if self.core_active is not None and (browser or settings.operator_endpoints):
+            async with self.transfer_lock:
+                if self.transferred:
+                    return {"status": "in_progress", "ticket_id": saved["ticket_id"]}
+                if self.core_queue_task is not None and not self.core_queue_task.done():
+                    return {"status": "waiting_for_operator", "ticket_id": saved["ticket_id"]}
+                ticket = await asyncio.shield(self.core_ticket_task) if self.core_ticket_task is not None else None
+                if ticket is not None and not self.stopping.is_set():
+                    call_id = await self.core_active
+                    queued = await self.ari.core.request_operator(call_id, saved)
+                    if queued is not None:
+                        if browser:
+                            self.ari.browser_calls[call_id] = self
+                        self.core_queue_task = self.track(self.run_operator_queue(call_id, saved))
+                        return {"status": "waiting_for_operator", "ticket_id": saved["ticket_id"]}
+                return {"status": "transfer_unavailable", "ticket_id": saved["ticket_id"]}
+        return await self.dial_operator(saved, settings.department_endpoints.get(saved["department"]))
+
+    async def run_operator_queue(self, call_id, saved):
+        core = self.ari.core
+        attempted = set()
+        while not self.stopping.is_set():
+            commands = await core.commands(call_id) or []
+            for command in commands:
+                if self.stopping.is_set():
+                    return
+                kind = command["kind"]
+                if kind == "connect":
+                    if settings.browser_audio_port:
+                        continue
+                    assignment_id = command["assignment_id"]
+                    if assignment_id not in attempted:
+                        attempted.add(assignment_id)
+                        endpoint = settings.operator_endpoints.get(command["payload"].get("employee_id"))
+                        result = await self.dial_operator(saved, endpoint, call_id, assignment_id)
+                        if result["status"] == "in_progress":
+                            continue
+                    await core.assignment_result(call_id, assignment_id, False)
+                elif kind == "cancel_connect":
+                    if self.browser_operator and self.browser_operator[0] == command["assignment_id"]:
+                        self.browser_operator[1].ended.set()
+                    await core.acknowledge(call_id, command["id"])
+                elif kind == "end" and self.transferred:
+                    await core.acknowledge(call_id, command["id"])
+                    self.stopping.set()
+                    return
+            await asyncio.sleep(0.5)
+
+    async def accept_browser_operator(self, call_id, assignment_id, media):
+        ticket_id = self.context.saved["ticket_id"]
+        receiver = asyncio.create_task(media.from_browser())
+        disconnected = asyncio.create_task(media.ended.wait())
+        stop = asyncio.create_task(self.stopping.wait())
+        playback = None
+        ai_detached = False
+        try:
+            async with asyncio.timeout(12):
+                async with self.transfer_lock:
+                    if self.transferred or self.closed or self.stopping.is_set() or media.ended.is_set():
+                        raise RuntimeError("Call ended before browser attachment")
+                    await self.advance_transfer(ticket_id, "queued", "routing")
+                    await media.open_rtp(settings.ari_app)
+                    await self.advance_transfer(ticket_id, "routing", "waiting_for_operator")
+                    if media.ended.is_set() or self.stopping.is_set():
+                        raise RuntimeError("Browser closed before attachment")
+
+                    # The browser and Yandex never share the call's mixing bridge.
+                    ai_detached = True
+                    await self.ari.rest("POST", f"/bridges/{self.bridge_id}/removeChannel", channel=self.em_id)
+                    await self.ari.rest("POST", f"/bridges/{self.bridge_id}/addChannel", channel=media.channel_id)
+                    await self.advance_transfer(ticket_id, "waiting_for_operator", "in_progress")
+                    if media.ended.is_set() or self.stopping.is_set():
+                        raise RuntimeError("Browser closed before connection was confirmed")
+                    assignment = await self.ari.core.assignment_result(call_id, assignment_id, True)
+                    if not assignment or assignment.get("state") != "connected":
+                        raise RuntimeError("Core did not confirm browser attachment")
+
+                    self.transferred = True
+                    self.outbuf.clear()
+                    await media.ws.send_json({"type": "connected"})
+                    media.connected = True
+                    playback = asyncio.create_task(media.to_browser())
+                    self.track(self.ws.close())
+
+            done, _ = await asyncio.wait((receiver, playback, stop, disconnected),
+                                         return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        except (ClientError, OSError, RuntimeError, TimeoutError) as error:
+            log.warning("IRIS browser audio: %s", error)
+            media.close_code = 1011
+        finally:
+            tasks = [receiver, disconnected, stop]
+            if playback is not None:
+                tasks.append(playback)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await media.close()
+            if self.transferred:
+                self.stopping.set()
+            elif not (self.closed or self.stopping.is_set()):
+                if ai_detached:
+                    try:
+                        await self.ari.rest("POST", f"/bridges/{self.bridge_id}/addChannel", channel=self.em_id)
+                    except (ClientError, RuntimeError, TimeoutError):
+                        self.media_failed = True
+                        self.stopping.set()
+                for state in ("in_progress", "waiting_for_operator", "routing"):
+                    result = await self.context.request("transfer_state", ticket_id=ticket_id, old=state, new="queued")
+                    if result["status"] == "queued":
+                        break
+                await self.ari.core.assignment_result(call_id, assignment_id, False)
+
+    async def advance_transfer(self, ticket_id, old, new):
+        status = await self.context.request("transfer_state", ticket_id=ticket_id, old=old, new=new)
+        if status["status"] != new:
+            raise RuntimeError(f"Voice did not confirm the {new} state")
+
+    async def dial_operator(self, saved, endpoint, call_id=None, assignment_id=None):
         if not endpoint:
             return {"status": "transfer_unavailable", "ticket_id": saved["ticket_id"]}
         async with self.transfer_lock:
@@ -643,7 +774,7 @@ class Call:
                 if status["status"] != "waiting_for_operator":
                     raise RuntimeError("Backend did not confirm the waiting state")
                 await asyncio.wait_for(self.operator_ready.wait(), timeout=20)
-                if self.closed or self.operator_id != operator_id:
+                if self.closed or self.stopping.is_set() or self.operator_id != operator_id:
                     raise RuntimeError("Call ended before operator joined")
                 await self.ari.rest("POST", f"/bridges/{self.bridge_id}/addChannel", channel=operator_id)
                 await self.ari.rest("POST", f"/bridges/{self.bridge_id}/removeChannel", channel=self.em_id)
@@ -652,6 +783,10 @@ class Call:
                                                     old="waiting_for_operator", new="in_progress")
                 if status["status"] != "in_progress":
                     raise RuntimeError("Backend did not confirm operator connection")
+                if call_id is not None:
+                    assignment = await self.ari.core.assignment_result(call_id, assignment_id, True)
+                    if not assignment or assignment.get("state") != "connected":
+                        raise RuntimeError("Core did not confirm the operator assignment")
                 self.transferred = True
                 self.outbuf.clear()
                 await self.ws.close()
@@ -741,6 +876,11 @@ class Call:
             return
 
         self.closed = True
+        if self.browser_task is not None:
+            self.stopping.set()
+            await asyncio.gather(self.browser_task, return_exceptions=True)
+        if self.core_active is not None and self.core_active.done() and not self.core_active.cancelled():
+            self.ari.browser_calls.pop(self.core_active.result(), None)
 
         for task in [*self.tasks, *self.tool_tasks]:
             task.cancel()
@@ -750,6 +890,9 @@ class Call:
                 *self.tasks, *self.tool_tasks,
                 return_exceptions=True
             )
+
+        if self.confirm_task is not None:
+            await asyncio.gather(self.confirm_task, return_exceptions=True)
 
         if self.ws and not self.ws.closed:
             await self.ws.close()
@@ -782,16 +925,19 @@ class Call:
 
 class Ari:
 
-    def __init__(self, http, backend):
+    def __init__(self, http, backend, core=None):
 
         self.http = http
         self.backend = backend
+        self.core = core
 
         self.headers = {"Authorization": encode_basic_auth(settings.ari_username, settings.ari_password)}
 
         self.calls = {}
         self.media = {}
         self.operators = {}
+        self.browser_calls = {}
+        self.browser_media = {}
         self.jobs = {}
 
     async def rest(self, method, path, **params):
@@ -835,13 +981,28 @@ class Ari:
 
     async def supervise(self, call):
         channel_id = call.caller_id
+        loop = asyncio.get_running_loop()
+        connected = loop.create_future()
+        finished = loop.create_future()
+        report = None
+        if self.core is not None:
+            call.core_active = loop.create_future()
+            report = asyncio.create_task(self.core.report_call(
+                f"asterisk:{channel_id}", call.context.number, connected, finished,
+                active=call.core_active, ticket_task=lambda: call.core_ticket_task,
+            ))
+        status = "failed"
         try:
             if call.stopping.is_set():
+                status = "abandoned"
                 return
             await call.start()
             if call.stopping.is_set():
+                if not call.media_failed:
+                    status = "abandoned"
                 return
             await call.attach()
+            connected.set_result(call.media_attached)
             stop = asyncio.create_task(call.stopping.wait())
             try:
                 while not call.stopping.is_set():
@@ -854,21 +1015,33 @@ class Ari:
                     for task in done:
                         task.result()
                     raise RuntimeError("Audio path stopped")
+                if not call.media_failed:
+                    status = "completed" if call.media_attached else "abandoned"
             finally:
                 stop.cancel()
                 await asyncio.gather(stop, return_exceptions=True)
-        except asyncio.CancelledError:
-            raise
         except Exception:
-            log.exception("IRIS CALL FAILED: %s", channel_id)
+            if call.stopping.is_set() and not call.media_attached and not call.media_failed:
+                status = "abandoned"
+            else:
+                log.exception("IRIS CALL FAILED: %s", channel_id)
         finally:
+            if not connected.done():
+                connected.set_result(False)
             try:
                 await call.close()
                 await self.safe_delete(f"/channels/{channel_id}")
             finally:
+                finished.set_result(status)
                 self.calls.pop(channel_id, None)
                 self.media.pop(call.em_id, None)
-                self.jobs.pop(channel_id, None)
+                try:
+                    if report is not None:
+                        await report
+                except Exception as error:
+                    log.warning("IRIS CORE call reporting: %s", type(error).__name__)
+                finally:
+                    self.jobs.pop(channel_id, None)
 
     async def on_event(self, event):
         kind = event.get("type")
@@ -879,7 +1052,9 @@ class Ari:
         if kind == "StasisStart":
             if channel_id in self.operators:
                 self.operators[channel_id].operator_ready.set()
-            elif channel_id not in self.media and channel_id not in self.calls and not channel_id.startswith(("em-", "op-")):
+            elif channel_id in self.browser_media:
+                self.browser_media[channel_id].ready.set()
+            elif channel_id not in self.media and channel_id not in self.jobs and not channel_id.startswith(("em-", "op-")):
                 call = Call(self, channel_id, (channel.get("caller") or {}).get("number"))
                 self.calls[channel_id] = call
                 self.media[call.em_id] = call
@@ -895,18 +1070,24 @@ class Ari:
                 else:
                     call.operator_id = None
                     call.operator_ready.set()
+            elif channel_id in self.browser_media:
+                self.browser_media[channel_id].ended.set()
             elif channel_id in self.calls:
                 call = self.calls[channel_id]
                 call.stopping.set()
-            elif channel_id in self.media and not self.media[channel_id].transferred:
-                self.media[channel_id].stopping.set()
+            elif channel_id in self.media:
+                call = self.media[channel_id]
+                if not (call.transferred or call.stopping.is_set()):
+                    call.media_failed = True
+                    call.stopping.set()
 
     async def disconnect(self):
-        tasks = list(self.jobs.values())
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        jobs = self.jobs.copy()
+        for channel_id, task in jobs.items():
+            if channel_id in self.calls:
+                task.cancel()
+        if jobs:
+            await asyncio.gather(*jobs.values(), return_exceptions=True)
 
     async def run(self):
 
@@ -982,29 +1163,45 @@ async def run_bridge(socket_path):
         ClientSession(timeout=ClientTimeout(total=60)) as http,
         ClientSession(connector=UnixConnector(path=socket_path), timeout=ClientTimeout(total=2)) as backend,
     ):
-        ari = Ari(http, backend)
+        core = None
+        if settings.core_url and settings.voice_token:
+            core = CoreClient(http, settings.core_url, settings.voice_token)
+        elif settings.core_url or settings.voice_token:
+            log.warning("IRIS CORE: set both IRIS_CORE_URL and IRIS_VOICE_TOKEN")
+        ari = Ari(http, backend, core)
 
         log.info("IRIS REALTIME BRIDGE STARTING")
         log.info("MODEL: %s", MODEL)
         log.info("ARI APP: %s", settings.ari_app)
 
-        while True:
+        browser_runner = None
+        try:
+            if settings.browser_audio_port and core is not None:
+                app = create_browser_audio_app(ari, settings.voice_token)
+                browser_runner = web.AppRunner(app, access_log=None)
+                await browser_runner.setup()
+                await web.TCPSite(browser_runner, "127.0.0.1", settings.browser_audio_port).start()
+                log.info("IRIS BROWSER AUDIO: listening on loopback port %s", settings.browser_audio_port)
+            while True:
 
-            try:
-                await ari.run()
+                try:
+                    await ari.run()
 
-            except asyncio.CancelledError:
-                raise
+                except asyncio.CancelledError:
+                    raise
 
-            except Exception:
-                log.exception("ARI CONNECTION LOST")
+                except Exception:
+                    log.exception("ARI CONNECTION LOST")
 
-            finally:
-                await ari.disconnect()
+                finally:
+                    await ari.disconnect()
 
-            log.info("RECONNECTING TO ARI IN 3 SECONDS")
+                log.info("RECONNECTING TO ARI IN 3 SECONDS")
 
-            await asyncio.sleep(3)
+                await asyncio.sleep(3)
+        finally:
+            if browser_runner is not None:
+                await browser_runner.cleanup()
 
 
 if __name__ == "__main__":

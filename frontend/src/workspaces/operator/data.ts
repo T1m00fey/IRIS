@@ -7,6 +7,7 @@ export interface OperatorCall extends CallDetail { notes: OperatorNote[] }
 export interface OperatorWorkspace {
   employee: Omit<Employee, 'is_current'> & { skills?: string[]; on_shift?: boolean }
   voice_available: boolean
+  browser_audio_available?: boolean
   assignment: { id: string; call_id: string; state: string; offered_at: string; connected_at: string | null } | null
   call_id: string | null
   calls: Call[]
