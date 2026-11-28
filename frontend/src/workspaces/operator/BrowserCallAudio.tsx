@@ -3,9 +3,27 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 const FRAME_BYTES = 320
 const MAX_QUEUED_BYTES = FRAME_BYTES * 10
 const SOCKET_TIMEOUT_MS = 12000
+const PREPARATION_TIMEOUT_MS = 30000
+const MICROPHONE_CONSTRAINTS = {
+  audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+}
+
+function microphoneError(error?: unknown) {
+  if (!window.isSecureContext) return 'Для микрофона откройте кабинет через HTTPS или на localhost.'
+  if (!navigator.mediaDevices?.getUserMedia) return 'Этот браузер не предоставляет доступ к микрофону. Откройте кабинет в Chrome или Safari.'
+  if (error instanceof DOMException) {
+    if (['NotAllowedError', 'SecurityError'].includes(error.name)) {
+      return 'Разрешите микрофон для сайта. Если встроенный браузер не запрашивает доступ, откройте кабинет в Chrome или Safari.'
+    }
+    if (error.name === 'NotFoundError') return 'Микрофон не найден. Подключите его и повторите попытку.'
+    if (error.name === 'NotReadableError') return 'Не удалось включить микрофон. Проверьте устройство и повторите попытку.'
+  }
+  return 'Не удалось получить доступ к микрофону. Проверьте разрешения и повторите попытку.'
+}
 
 type AudioStatus = 'preparing' | 'connecting' | 'connected' | 'error'
 type AudioState = { assignmentId: string; status: AudioStatus; error?: string }
+type MicrophoneState = { status: 'checking' | 'ready' | 'error'; error?: string }
 type Session = {
   assignmentId: string
   context: AudioContext
@@ -17,6 +35,8 @@ type Session = {
 }
 type BrowserCallAudio = {
   state: AudioState | null
+  microphone: MicrophoneState | null
+  checkMicrophone: () => Promise<void>
   connect: (assignmentId: string, accept?: () => Promise<unknown>) => Promise<void>
 }
 
@@ -31,6 +51,8 @@ export function useBrowserCallAudio() {
 export function BrowserCallAudioProvider({ assignmentId, children }: { assignmentId?: string; children: ReactNode }) {
   const current = useRef<Session | null>(null)
   const [state, setState] = useState<AudioState | null>(null)
+  const [microphone, setMicrophone] = useState<MicrophoneState | null>(null)
+  const microphoneCheck = useRef(false)
 
   const release = useCallback((session: Session) => {
     if (current.current === session) current.current = null
@@ -58,12 +80,32 @@ export function BrowserCallAudioProvider({ assignmentId, children }: { assignmen
     if (current.current && current.current.assignmentId !== assignmentId) release(current.current)
   }, [assignmentId, release])
 
+  async function checkMicrophone() {
+    if (microphoneCheck.current || current.current) return
+    microphoneCheck.current = true
+    setMicrophone({ status: 'checking' })
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(MICROPHONE_CONSTRAINTS)
+      for (const track of stream.getTracks()) track.stop()
+      setMicrophone({ status: 'ready' })
+    } catch (error) {
+      setMicrophone({ status: 'error', error: microphoneError(error) })
+    } finally {
+      microphoneCheck.current = false
+    }
+  }
+
   async function connect(id: string, accept?: () => Promise<unknown>) {
-    if (current.current) return
-    if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) {
-      setState({ assignmentId: id, status: 'error', error: 'Откройте кабинет через HTTPS или на localhost для доступа к микрофону.' })
+    if (current.current || microphoneCheck.current) return
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMicrophone({ status: 'error', error: microphoneError() })
       return
     }
+    if (!window.AudioContext || !window.AudioWorkletNode) {
+      setState({ assignmentId: id, status: 'error', error: 'В этом браузере недоступна обработка звука. Откройте кабинет в Chrome или Safari.' })
+      return
+    }
+    setMicrophone(null)
     setState({ assignmentId: id, status: 'preparing' })
     let context: AudioContext
     try {
@@ -79,12 +121,23 @@ export function BrowserCallAudioProvider({ assignmentId, children }: { assignmen
       release(session)
       setState({ assignmentId: id, status: 'error', error: message })
     }
+    session.timer = window.setTimeout(() => {
+      fail('Подготовка звука заняла слишком много времени. Проверьте разрешение микрофона и повторите попытку.')
+    }, PREPARATION_TIMEOUT_MS)
     try {
       const resumed = session.context.resume()
       void resumed.catch(() => {})
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      })
+      let stream: MediaStream
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(MICROPHONE_CONSTRAINTS)
+      } catch (error) {
+        if (current.current === session) {
+          release(session)
+          setState(null)
+          setMicrophone({ status: 'error', error: microphoneError(error) })
+        }
+        return
+      }
       if (current.current !== session) {
         for (const track of stream.getTracks()) track.stop()
         return
@@ -105,6 +158,8 @@ export function BrowserCallAudioProvider({ assignmentId, children }: { assignmen
         track.addEventListener('ended', () => fail('Микрофон отключился. Подключите звук снова.'), { once: true })
       }
 
+      window.clearTimeout(session.timer)
+      setMicrophone({ status: 'ready' })
       if (accept) await accept()
       if (current.current !== session) return
       setState({ assignmentId: id, status: 'connecting' })
@@ -140,15 +195,9 @@ export function BrowserCallAudioProvider({ assignmentId, children }: { assignmen
         }
       }
     } catch (error) {
-      if (error instanceof DOMException && ['NotAllowedError', 'SecurityError'].includes(error.name)) {
-        fail('Разрешите доступ к микрофону в браузере и примите звонок снова.')
-      } else if (error instanceof DOMException && ['NotFoundError', 'NotReadableError'].includes(error.name)) {
-        fail('Микрофон недоступен. Проверьте устройство и повторите попытку.')
-      } else {
-        fail(error instanceof Error ? error.message : 'Не удалось подключить микрофон.')
-      }
+      fail(error instanceof Error ? error.message : 'Не удалось подключить звук.')
     }
   }
 
-  return <BrowserAudioContext.Provider value={{ state, connect }}>{children}</BrowserAudioContext.Provider>
+  return <BrowserAudioContext.Provider value={{ state, microphone, checkMicrophone, connect }}>{children}</BrowserAudioContext.Provider>
 }

@@ -6,6 +6,7 @@ const voiceToken = process.env.IRIS_E2E_VOICE_TOKEN
 const screenshots = process.env.IRIS_E2E_VOICE_SCREENSHOTS
 
 test.skip(!voiceToken, 'Requires a fresh demo SQLite with Contact Center and a local test Voice token')
+test.use({ launchOptions: { args: ['--use-fake-device-for-media-stream'] } })
 
 async function capture(page: Page, name: string) {
   if (!screenshots) return
@@ -138,5 +139,57 @@ test('operator receives an SSE offer and controls the live call while reading hi
     await capture(page, 'operator-analytics-populated')
   } finally {
     await managerContext.close()
+  }
+})
+
+
+test('a denied microphone leaves the offer available for another accept attempt', async ({ page, context }) => {
+  const login = await context.request.post('/api/v1/auth/login', { data: { username: 'operator', password: 'iris-operator' } })
+  expect(login.ok()).toBeTruthy()
+  await context.grantPermissions(['microphone'])
+  await page.addInitScript(() => {
+    const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      if (!sessionStorage.getItem('iris-test-microphone-permitted')) {
+        throw new DOMException('Testing microphone denial', 'NotAllowedError')
+      }
+      return getUserMedia(constraints)
+    }
+  })
+  await page.route('**/api/v1/operator/workspace', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), browser_audio_available: true } })
+  })
+  await page.routeWebSocket('**/iris-audio/*', socket => socket.send(JSON.stringify({ type: 'connected' })))
+  const call = await voice(context.request, '/calls', { provider_call_id: 'iris-microphone-qa-' + randomUUID() }) as { id: string }
+  const path = '/calls/' + call.id
+  await voice(context.request, path + '/connected')
+  await voice(context.request, path + '/handoff', { event_id: 'handoff', department: 'technical_support', priority: 'high' })
+  try {
+    await page.goto('/workspace')
+    const banner = page.getByRole('region', { name: 'Текущий звонок' })
+    const accept = banner.getByRole('button', { name: 'Принять звонок' })
+    await accept.click()
+    await expect(banner.getByRole('alert')).toContainText('Разрешите микрофон для сайта')
+    await expect(accept).toBeEnabled()
+    const assignment = await context.request.get('/api/v1/voice' + path + '/assignment', {
+      headers: { Authorization: 'Bearer ' + voiceToken },
+    })
+    const offer = await assignment.json()
+    expect(offer.state).toBe('offered')
+
+    await page.evaluate(() => sessionStorage.setItem('iris-test-microphone-permitted', '1'))
+    const accepted = page.waitForResponse(response => response.url().endsWith('/accept'))
+    await accept.click()
+    expect((await accepted).ok()).toBeTruthy()
+    await voice(context.request, path + '/assignments/' + offer.id + '/connected')
+    await expect(banner.getByText('Активный разговор')).toBeVisible()
+    await expect(banner.getByRole('alert')).toHaveCount(0)
+  } finally {
+    await voice(context.request, path + '/finish', { status: 'completed', outcome: 'unresolved' })
+    const status = await context.request.get('/api/v1/operator/workspace')
+    if ((await status.json()).employee?.status === 'wrap_up') {
+      await context.request.post('/api/v1/operator/profile/complete-wrap-up')
+    }
   }
 })

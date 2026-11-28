@@ -46,10 +46,11 @@ function Elapsed({ since }: { since: string }) {
   return Number.isFinite(seconds) ? timerLabel(seconds) : '—'
 }
 
-function CallBanner({ call, brief, assignment, voiceAvailable, wrapUp, pending, error, transfer, changeTransfer, departmentOptions, runAction, acceptCall, reconnectAudio, browserAudio, browserAudioConnecting, browserAudioConnected, openCurrent }: {
+function CallBanner({ call, brief, assignment, waitingCalls, voiceAvailable, wrapUp, pending, error, transfer, changeTransfer, departmentOptions, runAction, acceptCall, reconnectAudio, browserAudio, browserAudioConnecting, browserAudioConnected, openCurrent }: {
   call?: Call
   brief?: Pick<OperatorCall, 'handoff' | 'crm_checks'>
   assignment: Assignment
+  waitingCalls: number
   voiceAvailable: boolean
   wrapUp: boolean
   pending: boolean
@@ -65,17 +66,20 @@ function CallBanner({ call, brief, assignment, voiceAvailable, wrapUp, pending, 
   browserAudioConnected: boolean
   openCurrent?: () => void
 }) {
+  const { microphone, checkMicrophone } = useBrowserCallAudio()
+  const checkingMicrophone = microphone?.status === 'checking'
   const offered = assignment?.state === 'offered'
   const connected = assignment?.state === 'connected' && (!browserAudio || browserAudioConnected)
   const connecting = assignment?.state === 'accepted' || (assignment?.state === 'connected' && !connected)
   const path = 'assignments/' + encodeURIComponent(assignment?.id ?? '')
-  const disabled = pending || browserAudioConnecting || !voiceAvailable
+  const disabled = pending || browserAudioConnecting || checkingMicrophone || !voiceAvailable
   const department = call?.department ? callDepartments[call.department] ?? call.department : 'Отдел уточняется'
   const status = offered ? 'Входящий звонок' : connecting ? 'Подключение к звонку' : connected ? 'Активный разговор'
     : wrapUp ? 'Постобработка' : call ? callStatuses[call.status] : 'Ожидание'
   const title = call ? callerName(call) : wrapUp ? 'Завершите работу со звонком' : 'Готовность к звонку'
   const description = call ? [department, call.account_number && 'Счёт ' + call.account_number].filter(Boolean).join(' · ')
-    : wrapUp ? undefined : 'Назначенный системой звонок появится здесь'
+    : wrapUp ? undefined : waitingCalls > 0 ? 'Звонок ожидает назначения. Предложение появится здесь.'
+      : 'Назначенный системой звонок появится здесь'
   const otherDepartments = departmentOptions.filter(row => row.code !== call?.department)
   const handoff = brief?.handoff
   const reason = handoff?.summary || ((offered || openCurrent) ? call?.summary : undefined)
@@ -104,6 +108,12 @@ function CallBanner({ call, brief, assignment, voiceAvailable, wrapUp, pending, 
       {!assignment && call?.ended_at && call.duration_seconds != null && <span className={styles.elapsed}>
         <Clock3 size={15} aria-hidden="true" />Длительность <strong>{formatDuration(call.duration_seconds)}</strong>
       </span>}
+      {browserAudio && voiceAvailable && !assignment && !wrapUp && <>
+        <Button onClick={() => void checkMicrophone()} disabled={checkingMicrophone}>
+          {checkingMicrophone ? 'Проверяем микрофон…' : 'Проверить микрофон'}
+        </Button>
+        {microphone?.status === 'ready' && <p className={styles.voiceStatus} role="status">Микрофон доступен</p>}
+      </>}
       {offered && <div className={styles.controls}>
         <Button onClick={() => runAction({ path: path + '/decline' })} disabled={disabled}>Пропустить</Button>
         <Button variant="primary" onClick={acceptCall} disabled={disabled}>
@@ -135,6 +145,9 @@ function CallBanner({ call, brief, assignment, voiceAvailable, wrapUp, pending, 
         <Headset size={16} aria-hidden="true" />Завершить постобработку
       </Button>}
       {!voiceAvailable && <p className={styles.voiceStatus}><VolumeX size={15} aria-hidden="true" />Голосовые функции недоступны</p>}
+      {offered && browserAudio && (checkingMicrophone || browserAudioConnecting) && <p className="inline-empty" role="status">
+        Проверяем микрофон и готовим звук
+      </p>}
       {connecting && (!browserAudio || browserAudioConnecting) && <p className="inline-empty" role="status">
         {browserAudio ? 'Подключаем звук' : 'Ожидаем подтверждение Voice'}
       </p>}
@@ -146,7 +159,9 @@ function CallBanner({ call, brief, assignment, voiceAvailable, wrapUp, pending, 
       {checks.length > 0 && <p><strong>Уже проверено</strong> · {checks.join(' · ')}</p>}
       {handoff?.open_question && <p><strong>Следующий шаг</strong> · {handoff.open_question}</p>}
     </div>}
-    {error && <p className={'alert ' + styles.bannerError} role="alert">{error.message}</p>}
+    {(error || (browserAudio && microphone?.error)) && <p className={'alert ' + styles.bannerError} role="alert">
+      {error?.message ?? microphone?.error}
+    </p>}
   </section>
 }
 
@@ -321,11 +336,12 @@ export function OperatorDesk() {
               : item.duration_seconds != null && <span aria-label={'Длительность ' + formatDuration(item.duration_seconds)}>{timerLabel(item.duration_seconds)}</span>}</small>
           </button>)}
         </div> : <p className={'inline-empty ' + styles.listEmpty}>
-          {term ? 'Звонки не найдены' : listTab === 'queue' ? 'Назначенных звонков пока нет' : 'История звонков пуста'}
+          {term ? 'Звонки не найдены' : listTab === 'history' ? 'История звонков пуста'
+            : data.waiting_calls > 0 ? 'Есть звонки, ожидающие назначения' : 'Назначенных звонков пока нет'}
         </p>}
       </section>
 
-      <CallBanner call={currentCall} brief={brief} assignment={currentAssignment} voiceAvailable={data.voice_available}
+      <CallBanner call={currentCall} brief={brief} assignment={currentAssignment} waitingCalls={data.waiting_calls} voiceAvailable={data.voice_available}
         wrapUp={data.employee.status === 'wrap_up'} pending={action.isPending} error={audioError ? new Error(audioError) : action.error}
         acceptCall={acceptCall} reconnectAudio={reconnectAudio} browserAudio={browserAudio}
         browserAudioConnected={currentAudio?.status === 'connected'} browserAudioConnecting={audioConnecting}

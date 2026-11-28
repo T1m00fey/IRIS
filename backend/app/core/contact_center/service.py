@@ -217,12 +217,13 @@ def dispatch(db: Session, now: datetime | None = None) -> None:
     )).all()
     candidates = sorted(candidates, key=lambda row: (row[1].available_since if row[1] else row[0].updated_at, row[0].id))
     offer_timeout = timeout("IRIS_ASSIGNMENT_TIMEOUT_SECONDS", 15)
+    demo_operator = demo_operator_id()
     for entry in queued:
         if entry.department not in active_department_codes:
             continue
         previous = {
-            employee_id: offered_at for employee_id, offered_at in db.execute(
-                select(AssignmentRecord.employee_id, AssignmentRecord.offered_at).where(
+            employee_id: (offered_at, state) for employee_id, offered_at, state in db.execute(
+                select(AssignmentRecord.employee_id, AssignmentRecord.offered_at, AssignmentRecord.state).where(
                     AssignmentRecord.call_id == entry.call_id,
                     AssignmentRecord.state.in_(["expired", "declined", "failed"]),
                 ).order_by(AssignmentRecord.offered_at)
@@ -234,9 +235,12 @@ def dispatch(db: Session, now: datetime | None = None) -> None:
             if not _matches_queue(employee, profile, entry):
                 continue
             # Automatic release changes the fairness clock, but not the last explicit availability transition.
-            if employee.id in previous:
+            attempt = previous.get(employee.id)
+            if attempt is not None:
+                offered_at, state = attempt
+                demo_retry = employee.id == demo_operator and state in ("expired", "failed")
                 reset = profile.retry_available_at if profile else None
-                if reset is None or reset <= previous[employee.id]:
+                if not demo_retry and (reset is None or reset <= offered_at):
                     continue
             db.add(AssignmentRecord(
                 id=uuid4().hex, call_id=entry.call_id, employee_id=employee.id, state="offered",

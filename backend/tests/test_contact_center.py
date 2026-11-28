@@ -559,6 +559,32 @@ class ContactCenterTest(TestCase):
                 self.assertEqual(accepted["state"], "accepted")
                 self.finish(call_path)
 
+    def test_demo_offer_recovers_from_expiry_and_audio_failure(self):
+        self.stop_api()
+        self.env["IRIS_DEMO_OPERATOR_ID"] = "operator_1"
+        self.start_api()
+        call, path = self.start_call("provider/demo-microphone-retry")
+        self.handoff(path)
+        original = self.voice("GET", path + "/assignment")
+        with closing(sqlite3.connect(self.database, timeout=5)) as db, db:
+            db.execute("UPDATE cc_assignments SET expires_at = ? WHERE id = ?",
+                       ("2000-01-01 00:00:00", original["id"]))
+        offer = self.operator("GET", "/workspace")["assignment"]
+        self.assertEqual((offer["call_id"], offer["employee_id"], offer["state"]),
+                         (call["id"], "operator_1", "offered"))
+        self.assertNotEqual(original["id"], offer["id"])
+        self.accept(original, expected=409)
+        self.accept(offer)
+        self.voice("POST", path + f"/assignments/{offer['id']}/failed")
+        retry = self.operator("GET", "/workspace")["assignment"]
+        self.assertEqual(retry["state"], "offered")
+        self.assertNotEqual(offer["id"], retry["id"])
+        self.operator("POST", f"/assignments/{retry['id']}/decline")
+        self.assertIsNone(self.operator("GET", "/workspace")["assignment"])
+        self.assertEqual(len(self.operator("GET", "/queue")), 1)
+        self.finish(path)
+        self.assertEqual(self.operator("GET", "/queue"), [])
+
     def test_routing_uses_priority_skill_shift_and_longest_available(self):
         self.operator("PATCH", "/profile/status", payload={"status": "paused"})
         self.move_second_operator()
