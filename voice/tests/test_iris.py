@@ -1,0 +1,272 @@
+import asyncio
+import base64
+import json
+import sqlite3
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from aiohttp.test_utils import make_mocked_request
+
+from call_context import TOOLS, CallContext
+from db_backend import DEPARTMENTS, Database, create_backend, pin_hash
+from iris_admin import migrate
+from realtime_bridge import Ari, Call
+from config import settings
+from sales import Catalog, address_key
+
+SCHEMA = '''
+CREATE TABLE customers (id TEXT PRIMARY KEY, phone_e164 TEXT, full_name TEXT, city TEXT,
+    address TEXT, customer_status TEXT, is_test INTEGER);
+CREATE TABLE tariffs (id INTEGER PRIMARY KEY, name TEXT, speed_mbps INTEGER, monthly_fee_rub INTEGER);
+CREATE TABLE customer_services (id INTEGER PRIMARY KEY, tariff_id INTEGER, customer_id TEXT,
+    service_status TEXT, line_status TEXT);
+CREATE TABLE account_balances (customer_id TEXT PRIMARY KEY, balance_rub INTEGER, debt_rub INTEGER, last_payment_at TEXT);
+CREATE TABLE incidents (id TEXT PRIMARY KEY, title TEXT, status TEXT, eta TEXT, description TEXT, is_test INTEGER, started_at TEXT);
+CREATE TABLE support_tickets (id TEXT PRIMARY KEY, customer_id TEXT, category TEXT, description TEXT, status TEXT, created_at TEXT);
+INSERT INTO customers VALUES ('a','+70000000001','Тестовый абонент','Город','Дом 1','active',1);
+INSERT INTO account_balances VALUES ('a',123,0,NULL);
+'''
+
+
+class BackendTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(directory) / 'test.db'
+        with sqlite3.connect(self.path) as db:
+            db.executescript(SCHEMA)
+        Database(self.path).initialize()
+        with sqlite3.connect(self.path) as db:
+            salt = 'ab' * 16
+            db.execute('INSERT INTO iris_verification VALUES (?,?,?,0,0)', ('a', salt, pin_hash('123456', salt)))
+        self.app = create_backend(self.path)
+
+    async def call(self, action, identity='a' * 32, **body):
+        request = make_mocked_request('POST', f'/internal/voice/{action}', app=self.app)
+        request._match_info = await self.app.router.resolve(request)
+        request.json = AsyncMock(return_value={'call_id': identity, **body})
+        response = await request.match_info.handler(request)
+        self.assertEqual(response.status, 200)
+        return json.loads(response.text)
+
+    async def test_pin_is_scoped_and_lookup_does_not_return_private_fields(self):
+        found = await self.call('start', phone='+70000000001')
+        self.assertEqual(found, {'status': 'found', 'can_verify': True})
+        other = 'b' * 32
+        await self.call('start', other, phone='+70000000001')
+        self.assertEqual((await self.call('balance'))['status'], 'verification_required')
+        self.assertEqual((await self.call('verify', pin='123456'))['status'], 'verified')
+        self.assertEqual((await self.call('balance'))['data']['balance_rub'], 123)
+        self.assertEqual((await self.call('balance', other))['status'], 'verification_required')
+        await self.call('revoke')
+        self.assertEqual((await self.call('balance'))['status'], 'verification_required')
+
+    async def test_demo_name_is_available_for_greeting_without_unlocking_account(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute('ALTER TABLE customers ADD COLUMN first_name TEXT')
+            db.execute('ALTER TABLE customers ADD COLUMN contract_number TEXT')
+            db.execute('ALTER TABLE customers ADD COLUMN email TEXT')
+            db.execute("UPDATE customers SET first_name='Анна', contract_number='DEMO-1', email='anna@example.test'")
+            db.execute('DELETE FROM iris_verification')
+
+        found = await self.call('start', phone='8 (000) 000-00-01')
+        self.assertEqual(found, {'status': 'found', 'can_verify': False, 'first_name': 'Анна'})
+        self.assertEqual((await self.call('balance'))['status'], 'verification_required')
+        context = CallContext(None, None)
+        context.request = AsyncMock(side_effect=[found, {'status': 'unknown', 'can_verify': False}])
+        status = await context.lookup()
+        self.assertEqual(context.greeting_question(status), 'Анна, чем я могу вам помочь?')
+        self.assertIn('PIN не настроен', context.context_message(status))
+        self.assertEqual(context.greeting_question(await context.lookup()), 'Чем я могу вам помочь?')
+
+    async def test_guest_ticket_requires_current_spoken_summary_and_is_idempotent(self):
+        await self.call('start')
+        values = dict(department='sales', category='tariff', description='Подключение интернета по новому адресу', card={})
+        first = await self.call('prepare_ticket', **values)
+        await self.call('mark_spoken', version=first['version'])
+        second = await self.call('prepare_ticket', **values)
+        consent = {'item_id': 'speech-1', 'text': 'Да, всё верно'}
+        self.assertEqual((await self.call('confirm_ticket', version=first['version'], consent=consent))['status'], 'confirmation_required')
+        await self.call('mark_spoken', version=second['version'])
+        one, two = await asyncio.gather(*(self.call('confirm_ticket', version=second['version'], consent=consent) for _ in range(2)))
+        self.assertEqual(one, two)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT customer_id,department,status FROM iris_requests').fetchall(), [(None, 'sales', 'queued')])
+
+    async def test_department_routes_match_tools_and_backend(self):
+        prepare = next(tool for tool in TOOLS if tool['name'] == 'prepare_ticket')
+        self.assertEqual(list(DEPARTMENTS), ['sales', 'technical_support', 'critical_issues'])
+        self.assertEqual(prepare['parameters']['properties']['department']['enum'], list(DEPARTMENTS))
+        self.assertEqual(set(settings.department_endpoints), set(DEPARTMENTS))
+        await self.call('start')
+        for department, category, description in (
+            ('sales', 'tariff', 'Хочу подключить интернет'),
+            ('technical_support', 'connection_check', 'Сегодня перестал работать Wi-Fi'),
+            ('critical_issues', 'complaint', 'Третье обращение по длительному сбою'),
+            ('critical_issues', 'billing', 'Спорное списание после двух обращений'),
+        ):
+            result = await self.call('prepare_ticket', department=department, category=category,
+                                     description=description, card={})
+            self.assertEqual((result['status'], result['department']), ('draft', department))
+        for department in ('billing', 'complaints', 'connection'):
+            result = await self.call('prepare_ticket', department=department, category='billing',
+                                     description='Вопрос о списании', card={})
+            self.assertEqual(result['status'], 'invalid_draft')
+
+    def test_migrate_preserves_requests_and_backs_up_legacy_department_values(self):
+        old_departments = ['connection', 'billing', 'complaints', 'technical_support', 'sales']
+        with sqlite3.connect(self.path) as db:
+            db.executemany('INSERT INTO iris_requests VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)', (
+                (str(i), str(i), department, 'billing', 'Детали', '{}', '{}', 'queued', 'today', 'today')
+                for i, department in enumerate(old_departments)
+            ))
+        with patch('builtins.print'):
+            migrate(Database(self.path), self.path)
+            migrate(Database(self.path), self.path)
+        backup, = self.path.parent.glob('test.db.backup-*')
+        with sqlite3.connect(backup) as db:
+            self.assertEqual([row[0] for row in db.execute('SELECT department FROM iris_requests ORDER BY id')], old_departments)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT department,category,status FROM iris_requests ORDER BY id').fetchall(), [
+                (department, 'billing', 'queued') for department in
+                ('sales', 'critical_issues', 'critical_issues', 'technical_support', 'sales')
+            ])
+
+    async def test_natural_consent_and_transient_failure(self):
+        context = CallContext(None, None)
+        context.version = 2
+        context.prompt_epoch = 4
+        context.request = AsyncMock(side_effect=[{'status': 'backend_unavailable'}, {'status': 'saved'}])
+        call = {'name': 'confirm_ticket', 'call_id': 'a'}
+        for text in ('Да, но пока не передавайте', 'Нет'):
+            self.assertEqual((await context.run_tool(call, 5, 'u', text, None))['status'], 'confirmation_required')
+        self.assertEqual((await context.run_tool(call, 5, 'u', 'Да, всё верно', None))['status'], 'backend_unavailable')
+        self.assertEqual((await context.run_tool(call, 5, 'u', 'Да, всё верно', None))['status'], 'saved')
+
+
+class SalesTests(unittest.TestCase):
+    def test_catalog_uses_current_coverage_and_regular_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'coverage.json'
+            catalog_path = Path(directory) / 'catalog.json'
+            address = 'Санкт-Петербург, Тестовая 10'
+            path.write_text(json.dumps({'verified_on': date.today().isoformat(), 'addresses': {address_key(address): {
+                'status': 'available', 'tariff_codes': ['standard']}}}))
+            catalog_path.write_text(json.dumps({'verified_on': date.today().isoformat(), 'offers': [
+                {'code': 'standard', 'segment': 'apartment', 'speed_mbps': 200, 'monthly_rub': 800},
+                {'code': 'promotion', 'segment': 'apartment', 'speed_mbps': 500, 'monthly_rub': None, 'promo_monthly_rub': 300}]}))
+            args = dict(address=address, segment='apartment', budget_rub=900, users=2, devices=5, activities=['work'])
+            self.assertEqual(Catalog(catalog_path, path).query('recommend_tariff', args)['offer']['code'], 'standard')
+            self.assertEqual(Catalog(catalog_path).query('recommend_tariff', args)['status'], 'conditional')
+            self.assertEqual(Catalog(catalog_path).query('recommend_tariff', {**args, 'budget_rub': 600})['status'], 'no_match')
+
+
+class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_session_preserves_studio_prompt_and_adds_call_rules(self):
+        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        studio_prompt = 'Здравствуйте! Вы позвонили в SkyNet. Говори коротко.'
+        updates = []
+
+        async def send(data):
+            updates.append(data['session'].copy())
+
+        call.send_ws = send
+        call.wait_for_session = AsyncMock(side_effect=[{'instructions': studio_prompt}, {}])
+
+        await call.setup_session('found')
+
+        self.assertEqual(updates[0]['prompt']['id'], settings.yc_prompt_id)
+        self.assertEqual(updates[0]['prompt']['variables'], {'greeting_question': 'Чем я могу вам помочь?'})
+        self.assertNotIn('instructions', updates[0])
+        self.assertTrue(updates[1]['instructions'].startswith(studio_prompt + '\n\n'))
+        self.assertIn('Внутреннее состояние поиска карточки: found.', updates[1]['instructions'])
+        self.assertEqual(updates[1]['tools'], TOOLS)
+        self.assertEqual(updates[1]['audio'], updates[0]['audio'])
+        self.assertNotIn('turn_detection', updates[0]['audio']['input'])
+        call.wait_for_session.assert_awaited_with(updates[1]['instructions'])
+
+    async def test_stale_audio_is_dropped_and_interrupt_truncates_played_audio(self):
+        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call.send_ws = AsyncMock()
+        call.active_response_id = 'current'
+        call.current_epoch = 0
+        payload = base64.b64encode(bytes(640)).decode()
+        call.buffer_audio({'response_id': 'stale', 'item_id': 'old', 'delta': payload})
+        self.assertEqual(len(call.outbuf), 0)
+        call.buffer_audio({'response_id': 'current', 'item_id': 'valid', 'delta': payload})
+        call.played_bytes = 160
+        await call.on_speech({'item_id': 'user'})
+        self.assertEqual(len(call.outbuf), 0)
+        self.assertEqual(call.send_ws.await_args_list[-1].args[0], {'type': 'conversation.item.truncate', 'item_id': 'valid', 'content_index': 0, 'audio_end_ms': 20})
+
+    async def test_excess_audio_does_not_end_call_or_mark_summary_as_played(self):
+        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call.active_response_id = 'response'
+        call.current_epoch = 0
+        call.context.version = 1
+        call.context.summary = 'нет интернета'
+        call.summary_response = ('response', 1)
+        call.output_transcript = 'Нет интернета. Передать обращение специалисту?'
+        payload = base64.b64encode(bytes(640)).decode()
+        with patch('realtime_bridge.MAX_PLAYBACK_BYTES', 160):
+            call.buffer_audio({'response_id': 'response', 'item_id': 'item', 'delta': payload})
+            call.buffer_audio({'response_id': 'response', 'item_id': 'item', 'delta': payload})
+        call.on_response_done({'id': 'response', 'status': 'completed'})
+        self.assertEqual(len(call.outbuf), 160)
+        self.assertTrue(call.audio_clipped)
+        self.assertIsNone(call.pending_prompt)
+
+    async def test_consent_waits_for_transcription(self):
+        call = Call(SimpleNamespace(backend=None), 'fixture', None)
+        call.send_ws = AsyncMock()
+        call.context.run_tool = AsyncMock(return_value={'status': 'saved'})
+        transcription = asyncio.get_running_loop().create_future()
+        task = asyncio.create_task(call.finish_tools([{'name': 'confirm_ticket', 'call_id': 'tool'}], 0, 'speech', transcription))
+        await asyncio.sleep(0)
+        call.context.run_tool.assert_not_called()
+        transcription.set_result('Да, всё верно')
+        await task
+        self.assertEqual(call.context.run_tool.await_args.args[3], 'Да, всё верно')
+
+    async def test_ari_starts_parallel_calls(self):
+        ari = Ari(None, None)
+        release = asyncio.Event()
+        started = []
+
+        async def supervise(call):
+            started.append(call.caller_id)
+            await release.wait()
+
+        with patch.object(ari, 'supervise', supervise):
+            for channel_id in ('first', 'second'):
+                await ari.on_event({'type': 'StasisStart', 'channel': {'id': channel_id}})
+            await asyncio.sleep(0)
+            self.assertCountEqual(started, ['first', 'second'])
+            self.assertIsNot(ari.calls['first'].context, ari.calls['second'].context)
+            release.set()
+            await asyncio.gather(*ari.jobs.values())
+
+    async def test_transfer_requires_saved_ticket_and_connects_configured_operator(self):
+        ari = SimpleNamespace(backend=None, operators={}, rest=AsyncMock(), safe_delete=AsyncMock())
+        call = Call(ari, 'fixture', None)
+        call.bridge_id = 'bridge'
+        call.ws = SimpleNamespace(close=AsyncMock())
+        saved = {'department': 'sales', 'ticket_id': 'IRIS-TEST'}
+        self.assertEqual((await call.context.handle_tool('transfer_to_department', {}, 1, None, '', call.transfer))['status'], 'confirmation_required')
+        call.context.request = AsyncMock(side_effect=lambda action, **args: {'status': args['new']})
+
+        async def rest(method, path, **args):
+            if path == '/channels':
+                self.assertEqual(args['appArgs'], saved['ticket_id'])
+                call.operator_ready.set()
+
+        ari.rest.side_effect = rest
+        with patch.dict('realtime_bridge.settings.department_endpoints', {'sales': 'PJSIP/sales'}):
+            self.assertEqual((await call.transfer(saved))['status'], 'in_progress')
+        self.assertTrue(call.transferred)
+        self.assertEqual([args.args[1] for args in ari.rest.await_args_list],
+                         ['/channels', '/bridges/bridge/addChannel', '/bridges/bridge/removeChannel'])
+        call.ws.close.assert_awaited_once()

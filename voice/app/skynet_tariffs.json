@@ -1,0 +1,179 @@
+{
+  "verified_on": "2026-11-28",
+  "offers": [
+    {
+      "code": "want-100",
+      "name": "Хочу СкайНэт 100",
+      "segment": "apartment",
+      "speed_mbps": 100,
+      "monthly_rub": null,
+      "promo_monthly_rub": 325,
+      "activation_balance_rub": 1300,
+      "terms": "Для новых абонентов по ограниченному списку адресов. Акция не суммируется с другими. Цена после акции требует уточнения.",
+      "source": "https://skynet.ru/internet/tarify/hochu-skynet-100/",
+      "available_until": "2026-11-30"
+    },
+    {
+      "code": "want-400",
+      "name": "Хочу СкайНэт 400",
+      "segment": "apartment",
+      "speed_mbps": 400,
+      "monthly_rub": null,
+      "promo_monthly_rub": 575,
+      "activation_balance_rub": 2300,
+      "terms": "Для новых абонентов по ограниченному списку адресов. Акция не суммируется с другими. Цена после акции требует уточнения.",
+      "source": "https://skynet.ru/internet/tarify/hochu-skynet-400/",
+      "available_until": "2026-11-30"
+    },
+    {
+      "code": "want-1000",
+      "name": "Хочу СкайНэт 1000",
+      "segment": "apartment",
+      "speed_mbps": 1000,
+      "monthly_rub": null,
+      "promo_monthly_rub": 540,
+      "activation_balance_rub": 1800,
+      "terms": "Для новых абонентов по ограниченному списку адресов. Акция не суммируется с другими. Цена после акции требует уточнения.",
+      "source": "https://skynet.ru/internet/tarify/hochu-skynet-1000/",
+      "available_until": "2026-11-30"
+    },
+    {
+      "code": "t-100-250",
+      "name": "Т-100 / Т-250",
+      "segment": "apartment",
+      "speed_mbps": 100,
+      "speed_max_mbps": 250,
+      "monthly_rub": 850,
+      "prepaid": [
+        [
+          90,
+          2400
+        ],
+        [
+          180,
+          4500
+        ],
+        [
+          365,
+          8400
+        ]
+      ],
+      "terms": "Один платёж за выбранный период. Точная скорость зависит от адреса и технологии.",
+      "source": "https://skynet.ru/internet/tarify/tarif-internet-t-100-t-100-pro-t-250/"
+    },
+    {
+      "code": "t-100-pro",
+      "name": "Т-100 Pro",
+      "segment": "apartment",
+      "speed_mbps": 100,
+      "monthly_rub": null,
+      "prepaid": [
+        [
+          180,
+          4500
+        ],
+        [
+          365,
+          8400
+        ]
+      ],
+      "terms": "Внешний IP-адрес. Проверьте текущие условия у специалиста.",
+      "source": "https://skynet.ru/internet/tarify/tarif-internet-t-100-t-100-pro-t-250/"
+    },
+    {
+      "code": "t-400-500",
+      "name": "Т-400 / Т-500",
+      "segment": "apartment",
+      "speed_mbps": 400,
+      "speed_max_mbps": 500,
+      "monthly_rub": 1700,
+      "prepaid": [
+        [
+          90,
+          2850
+        ],
+        [
+          180,
+          5400
+        ],
+        [
+          365,
+          10200
+        ]
+      ],
+      "terms": "Один платёж за выбранный период. Точная скорость зависит от адреса и технологии.",
+      "source": "https://skynet.ru/internet/tarify/tarif-internet-t-400-t-500/"
+    },
+    {
+      "code": "t-800-1000",
+      "name": "Т-800 / Т-1000",
+      "segment": "apartment",
+      "speed_mbps": 800,
+      "speed_max_mbps": 1000,
+      "monthly_rub": 2000,
+      "prepaid": [
+        [
+          90,
+          3300
+        ],
+        [
+          180,
+          6300
+        ],
+        [
+          365,
+          12000
+        ]
+      ],
+      "terms": "Один платёж за выбранный период. Точная скорость зависит от адреса и технологии.",
+      "source": "https://skynet.ru/internet/tarify/tarif-internet-t-800-t-1000/"
+    },
+    {
+      "code": "country",
+      "name": "Кантри",
+      "segment": "house",
+      "speed_mbps": 250,
+      "monthly_rub": 1400,
+      "terms": "Оптика для частного дома. Стоимость подключения зависит от адреса и выбранного периода.",
+      "source": "https://skynet.ru/internet-v-chastnyj-dom/"
+    },
+    {
+      "code": "country-pro",
+      "name": "Кантри Pro",
+      "segment": "house",
+      "speed_mbps": 600,
+      "monthly_rub": 1900,
+      "terms": "Оптика для частного дома. Стоимость подключения зависит от адреса и выбранного периода.",
+      "source": "https://skynet.ru/internet-v-chastnyj-dom/"
+    },
+    {
+      "code": "m-50-100",
+      "name": "М-50/100",
+      "segment": "vyborg",
+      "speed_mbps": 50,
+      "speed_max_mbps": 100,
+      "monthly_rub": 450,
+      "terms": "Точная скорость зависит от адреса и технологии.",
+      "source": "https://skynet.ru/vyborg/"
+    },
+    {
+      "code": "m-100-200",
+      "name": "М-100/200",
+      "segment": "vyborg",
+      "speed_mbps": 100,
+      "speed_max_mbps": 200,
+      "monthly_rub": 550,
+      "terms": "Точная скорость зависит от адреса и технологии.",
+      "source": "https://skynet.ru/vyborg/"
+    },
+    {
+      "code": "m-400",
+      "name": "М-400",
+      "segment": "vyborg",
+      "speed_mbps": 400,
+      "monthly_rub": 650,
+      "terms": "Возможность подключения зависит от адреса.",
+      "source": "https://skynet.ru/vyborg/"
+    }
+  ]
+}
