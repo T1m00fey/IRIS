@@ -172,7 +172,7 @@ class OperationsTest(TestCase):
             patch.dict(os.environ, {"IRIS_CONTACT_CENTER": "0"}),
             patch.object(call_ingest, "SessionLocal", sessionmaker(bind=self.engine)),
         ):
-            call = call_ingest.start_call("voice/a", "+70000000042")
+            call = call_ingest.start_call("voice/a", "+70000110042")
             self.assertEqual(call.status, CallStatus.RINGING)
             self.assertEqual(call.caller_phone_masked, "*** 42")
             self.assertEqual(call_ingest.start_call("voice/a").id, call.id)

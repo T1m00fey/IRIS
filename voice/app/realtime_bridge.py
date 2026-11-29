@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import signal
 import socket
 import tempfile
 import uuid
@@ -12,6 +13,7 @@ import wave
 
 from datetime import UTC, datetime
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 
 from urllib.parse import urlencode
@@ -136,6 +138,7 @@ class Call:
         self.transcript = None
         self.tool_tasks = set()
         self.stopping = asyncio.Event()
+        self.started = False
         self.operator_ready = asyncio.Event()
         self.operator_id = None
         self.transferred = False
@@ -145,6 +148,7 @@ class Call:
         self.confirm_task = None
         self.core_ticket_task = None
         self.core_queue_task = None
+        self.end_command = None
         self.browser_task = None
         self.browser_operator = None
         self.connect_operator = False
@@ -152,11 +156,12 @@ class Call:
         self.last_issue = ""
         self.use_handoff_clips = False
         self.transfer_lock = asyncio.Lock()
-        self.pin_lock = asyncio.Lock()
 
         self.closed = False
 
         self.ws_send_lock = asyncio.Lock()
+        self.conversation_session = None
+        self.conversation_ready = asyncio.Event()
 
         self.silence = audioop.lin2alaw(
             b"\x00" * (FRAME_SAMPLES * 2),
@@ -308,27 +313,23 @@ class Call:
         studio_session = await asyncio.wait_for(self.wait_for_session(), timeout=12)
         studio_instructions = (studio_session.get("instructions") or "").strip()
         call_instructions = self.context.context_message(caller_context)
-        greeting_instruction = ""
-        if self.context.greeting_name and caller_context == "found" and greeting_question not in studio_instructions:
-            greeting_instruction = (
-                "Произнеси сохранённое приветствие IRIS из системного промпта. "
-                f"Замени только его последний вопрос на «{greeting_question}». Имя произнеси только один раз."
-            )
-        session["instructions"] = "\n\n".join(filter(None, (
-            greeting_instruction, studio_instructions, call_instructions,
-        )))
-        await self.send_ws({"type": "session.update", "session": session})
-        active_session = await asyncio.wait_for(self.wait_for_session(session["instructions"]), timeout=12)
-        voice = ((active_session.get("audio") or {}).get("output") or {})
+        self.conversation_session = {
+            "type": "realtime",
+            "instructions": "\n\n".join(filter(None, (
+                studio_instructions,
+                "Приветствие уже запрошено. Дальше отвечай на запрос абонента.",
+                call_instructions,
+            ))),
+            "tools": TOOLS,
+        }
+        greeting = f"Здравствуйте! Вы позвонили в SkyNet. {greeting_question}"
+        greeting_instructions = f"Произнеси только эту реплику дословно. «{greeting}»"
+        await self.send_ws({"type": "session.update", "session": {
+            "type": "realtime", "instructions": greeting_instructions, "tools": [],
+        }})
+        greeting_session = await asyncio.wait_for(self.wait_for_session(greeting_instructions), timeout=12)
+        voice = ((greeting_session.get("audio") or {}).get("output") or {})
         self.use_handoff_clips = (voice.get("voice"), voice.get("role")) == ("vera", "casual")
-        if greeting_instruction:
-            await self.send_ws({
-                "type": "conversation.item.create",
-                "item": {
-                    "type": "message", "role": "system",
-                    "content": [{"type": "input_text", "text": greeting_instruction}],
-                },
-            })
 
     async def wait_for_session(self, instructions=None):
         async for message in self.ws:
@@ -356,17 +357,13 @@ class Call:
         self.media_attached = True
         log.info("EXTERNAL MEDIA ATTACHED")
 
-        if self.epoch == 0 and self.active_response_id is None and not self.ws.closed:
-            try:
-                await self.send_ws({"type": "response.create"})
-            except (ConnectionError, RuntimeError):
-                log.exception("IRIS GREETING REQUEST FAILED")
-            else:
-                log.info("IRIS GREETING REQUESTED")
+        await self.send_ws({"type": "response.create"})
+        log.info("IRIS GREETING REQUESTED")
 
     async def to_yandex(self):
 
         try:
+            await asyncio.wait_for(self.conversation_ready.wait(), timeout=12)
             while True:
 
                 packet = await self.proto.queue.get()
@@ -424,12 +421,17 @@ class Call:
                 self.active_response_id = event["response"]["id"]
                 self.current_epoch = self.epoch
                 self.output_transcript = ""
+                if not self.conversation_ready.is_set():
+                    await self.send_ws({"type": "session.update", "session": self.conversation_session})
                 if self.awaiting_summary and self.awaiting_summary[0] == self.epoch:
                     self.summary_response = (self.active_response_id, self.awaiting_summary[1])
                     self.awaiting_summary = None
                 if self.awaiting_handoff_message and self.awaiting_handoff_message[0] == self.epoch:
                     self.handoff_response = (self.active_response_id, self.awaiting_handoff_message[1])
                     self.awaiting_handoff_message = None
+            elif kind == "session.updated":
+                if event["session"].get("instructions") == self.conversation_session["instructions"]:
+                    self.conversation_ready.set()
             elif kind == "response.output_audio_transcript.done" and event.get("response_id") == self.active_response_id:
                 self.output_transcript = event.get("transcript") or ""
             elif kind == "response.output_audio.delta":
@@ -451,7 +453,7 @@ class Call:
                     ):
                         self.last_issue = text
                     self.transcript.set_result(text)
-                    if text and not self.context.collecting_pin:
+                    if text:
                         self.record_transcript("customer", text, self.user_item_id)
             elif kind == "error":
                 log.warning("YANDEX REALTIME ERROR: %s", event.get("error", {}).get("code"))
@@ -557,7 +559,6 @@ class Call:
             has_complete_audio = False
             log.info("IRIS blocked an unconfirmed handoff statement")
         if has_complete_audio and (not is_summary or self.pending_prompt is not None):
-            self.context.arm_keypad_from_prompt(text)
             self.pending_spoken = (self.epoch, text)
         if items:
             self.tool_rounds += 1
@@ -609,7 +610,7 @@ class Call:
                 await self.voice_ticket_summary(epoch)
             return
         ticket = re.search(r"\b(?:оформите|создайте|зарегистрируйте|оставьте) (?:мне )?(?:заявку|обращение)\b", words)
-        if not (transfer or ticket) or CANCEL_REQUEST.search(words) or self.context.collecting_pin:
+        if not (transfer or ticket) or CANCEL_REQUEST.search(words):
             return
         description = self.last_issue if transfer and self.last_issue and len(words.split()) <= 9 else text
         words = consent_words(description + " " + text)
@@ -778,26 +779,6 @@ class Call:
             else:
                 await self.send_ws({"type": "response.create"})
 
-    async def on_digit(self, digit):
-        async with self.pin_lock:
-            result = await self.context.enter_digit(digit)
-        if result is None or self.closed or not self.ws or self.ws.closed:
-            return
-        log.info("IRIS CRM VERIFICATION: %s", result)
-        message = {"verified": "Проверка пройдена. Продолжи запрос клиента. Для баланса сразу вызови get_balance, "
-                               "для платежей get_payments, для тарифа договора get_customer_details.",
-                   "incorrect_pin": "Введён неверный PIN. Вызови start_customer_verification перед новой попыткой.",
-                   "verification_locked": "Проверка временно заблокирована. Предложи помощь специалиста."}.get(
-            result, "Сейчас проверка доступа недоступна. Предложи помощь специалиста.")
-        if self.active_response_id is not None:
-            await self.send_ws({"type": "response.cancel", "response_id": self.active_response_id})
-            self.active_response_id = None
-            self.outbuf.clear()
-        await self.send_ws({"type": "conversation.item.create", "item": {
-            "type": "message", "role": "system", "content": [{"type": "input_text", "text": message}],
-        }})
-        await self.send_ws({"type": "response.create"})
-
     async def confirm_ticket(self, item, epoch, user_item_id, transcript):
         if self.prompt_task is not None and not self.prompt_task.done():
             await asyncio.shield(self.prompt_task)
@@ -886,7 +867,7 @@ class Call:
                         self.browser_operator[1].ended.set()
                     await core.acknowledge(call_id, command["id"])
                 elif kind == "end" and self.transferred:
-                    await core.acknowledge(call_id, command["id"])
+                    self.end_command = (call_id, command["id"])
                     self.stopping.set()
                     return
             await asyncio.sleep(0.5)
@@ -935,6 +916,8 @@ class Call:
             log.warning("IRIS browser audio: %s", error)
             media.close_code = 1011
         finally:
+            if self.transferred:
+                self.stopping.set()
             tasks = [receiver, disconnected, stop]
             if playback is not None:
                 tasks.append(playback)
@@ -942,9 +925,7 @@ class Call:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await media.close()
-            if self.transferred:
-                self.stopping.set()
-            elif not (self.closed or self.stopping.is_set()):
+            if not (self.transferred or self.closed or self.stopping.is_set()):
                 if ai_detached:
                     try:
                         await self.ari.rest("POST", f"/bridges/{self.bridge_id}/addChannel", channel=self.em_id)
@@ -1196,8 +1177,10 @@ class Ari:
     async def safe_delete(self, path):
 
         try:
-            await self.rest("DELETE", path)
+            await asyncio.wait_for(self.rest("DELETE", path), timeout=5)
 
+        except TimeoutError:
+            log.warning("ARI cleanup timed out: %s", path)
         except Exception as error:
             log.warning(
                 "CLEANUP %s: %s",
@@ -1206,6 +1189,7 @@ class Ari:
             )
 
     async def supervise(self, call):
+        call.started = True
         channel_id = call.caller_id
         loop = asyncio.get_running_loop()
         connected = loop.create_future()
@@ -1255,14 +1239,18 @@ class Ari:
             else:
                 log.exception("IRIS CALL FAILED: %s", channel_id)
         finally:
+            self.calls.pop(channel_id, None)
             if not connected.done():
                 connected.set_result(False)
             try:
-                await call.close()
                 await self.safe_delete(f"/channels/{channel_id}")
+                try:
+                    await call.close()
+                finally:
+                    if call.end_command is not None:
+                        await self.core.acknowledge(*call.end_command)
             finally:
                 finished.set_result(status)
-                self.calls.pop(channel_id, None)
                 self.media.pop(call.em_id, None)
                 try:
                     if report is not None:
@@ -1288,9 +1276,6 @@ class Ari:
                 self.calls[channel_id] = call
                 self.media[call.em_id] = call
                 self.jobs[channel_id] = asyncio.create_task(self.supervise(call))
-        elif kind == "ChannelDtmfReceived" and channel_id in self.calls:
-            call = self.calls[channel_id]
-            call.track(call.on_digit(event.get("digit") or ""))
         elif kind in ("StasisEnd", "ChannelDestroyed"):
             if channel_id in self.operators:
                 call = self.operators[channel_id]
@@ -1313,10 +1298,41 @@ class Ari:
     async def disconnect(self):
         jobs = self.jobs.copy()
         for channel_id, task in jobs.items():
-            if channel_id in self.calls:
-                task.cancel()
+            call = self.calls.get(channel_id)
+            if call is not None:
+                call.stopping.set()
+                if call.started:
+                    task.cancel()
         if jobs:
             await asyncio.gather(*jobs.values(), return_exceptions=True)
+
+    async def reconcile_calls(self):
+        result = await self.core.list_live_asterisk_calls()
+        call_ids = result.get("call_ids") if result else None
+        if not isinstance(call_ids, list) or not call_ids:
+            return
+        try:
+            channels = await asyncio.wait_for(self.rest("GET", "/channels"), timeout=5)
+        except (ClientError, RuntimeError, OSError, TimeoutError) as error:
+            log.warning("IRIS ARI inventory unavailable: %s", type(error).__name__)
+            return
+        if not isinstance(channels, list) or any(
+            not isinstance(channel, dict) or not isinstance(channel.get("id"), str) or not channel["id"]
+            for channel in channels
+        ):
+            log.warning("IRIS ARI inventory was invalid")
+            return
+        # Calls registered or finishing locally must survive an independent Core restart.
+        channel_ids = {channel["id"] for channel in channels}.union(self.jobs)
+        owned_ids = {"call_" + sha256(f"asterisk:{channel_id}".encode()).hexdigest() for channel_id in channel_ids}
+        stale_ids = [call_id for call_id in call_ids if isinstance(call_id, str) and call_id not in owned_ids]
+        for offset in range(0, len(stale_ids), 100):
+            await self.core.reconcile_calls(stale_ids[offset:offset + 100])
+
+    async def reconcile_live_calls(self):
+        while True:
+            await self.reconcile_calls()
+            await asyncio.sleep(15)
 
     async def run(self):
 
@@ -1346,19 +1362,17 @@ class Ari:
                 settings.ari_app
             )
 
-            async for message in websocket:
-
-                if message.type == WSMsgType.TEXT:
-
-                    event = json.loads(message.data)
-
-                    await self.on_event(event)
-
-                elif message.type == WSMsgType.ERROR:
-
-                    raise RuntimeError(
-                        "ARI WebSocket error"
-                    )
+            reconciliation = asyncio.create_task(self.reconcile_live_calls()) if self.core is not None else None
+            try:
+                async for message in websocket:
+                    if message.type == WSMsgType.TEXT:
+                        await self.on_event(json.loads(message.data))
+                    elif message.type == WSMsgType.ERROR:
+                        raise RuntimeError("ARI WebSocket error")
+            finally:
+                if reconciliation is not None:
+                    reconciliation.cancel()
+                    await asyncio.gather(reconciliation, return_exceptions=True)
 
 
 async def main():
@@ -1435,8 +1449,19 @@ async def run_bridge(socket_path):
 
 if __name__ == "__main__":
 
+    async def serve():
+        loop = asyncio.get_running_loop()
+        bridge = asyncio.current_task()
+        loop.add_signal_handler(signal.SIGTERM, bridge.cancel)
+        try:
+            await main()
+        except asyncio.CancelledError:
+            log.info("IRIS BRIDGE STOPPED")
+        finally:
+            loop.remove_signal_handler(signal.SIGTERM)
+
     try:
-        asyncio.run(main())
+        asyncio.run(serve())
 
     except KeyboardInterrupt:
         log.info("IRIS BRIDGE STOPPED")

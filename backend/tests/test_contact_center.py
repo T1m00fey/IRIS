@@ -132,6 +132,15 @@ class ContactCenterTest(TestCase):
     def voice(self, method, path, *, token=VOICE_TOKEN, **kwargs):
         return self.request(method, VOICE + path, token=token, **kwargs)
 
+    def test_voice_lookup_extracts_given_name_from_crm_name_order(self):
+        phone = "+70000000042"
+        for full_name in ("Анна Петрова", "Петрова Анна Сергеевна", "Анна Сергеевна Петрова"):
+            with self.subTest(full_name=full_name):
+                with closing(sqlite3.connect(self.database)) as db, db:
+                    db.execute("UPDATE customers SET full_name=? WHERE id='customer_100042'", (full_name,))
+                lookup = self.voice("POST", "/caller-lookup", payload={"caller_phone": phone})
+                self.assertEqual(lookup["first_name"], "Анна")
+
     def test_voice_dtmf_verifies_registered_caller_against_crm(self):
         with closing(sqlite3.connect(self.database)) as db:
             phone = db.execute("SELECT phone FROM customers WHERE id='customer_100042'").fetchone()[0]
@@ -141,12 +150,13 @@ class ContactCenterTest(TestCase):
         )
         self.assertEqual(provision.returncode, 0, provision.stderr)
         lookup = self.voice("POST", "/caller-lookup", payload={"caller_phone": phone})
-        self.assertEqual(lookup, {"status": "found", "can_verify": True})
+        self.assertEqual(lookup, {"status": "found", "can_verify": True, "first_name": "Анна"})
         self.voice("POST", "/caller-lookup", payload={"caller_phone": phone}, token=None, expected=401)
         call = self.voice("POST", "/calls", payload={"provider_call_id": "test-crm-pin", "caller_phone": phone})
         path = "/calls/" + call["id"]
-        self.voice("POST", path + "/connected")
         self.voice("GET", path + "/account", expected=409)
+        self.voice("POST", path + "/connected")
+        self.assertEqual(self.voice("GET", path + "/account")["number"], "100042")
         for number, pin, status in [("+70000110042", "572631", "verification_unavailable"),
                                     (phone, "000000", "incorrect_pin"), (phone, "572631", "verified")]:
             result = self.voice("POST", path + "/verify-caller", payload={"caller_phone": number, "pin": pin})
@@ -158,6 +168,80 @@ class ContactCenterTest(TestCase):
         self.assertEqual(self.voice("GET", path + "/account")["balance_kopecks"], 12345)
         self.voice("POST", path + "/revoke-identification")
         self.voice("GET", path + "/account", expected=409)
+
+    def test_registered_number_links_customer_and_unique_account_before_operator_handoff(self):
+        headers = self.browser_session("operator")
+        workspace = "/api/v1/operator/workspace"
+        with closing(sqlite3.connect(self.database, timeout=5)) as db, db:
+            db.execute(
+                "INSERT INTO customers (id, full_name, phone, status) VALUES (?, ?, ?, ?)",
+                ("customer-duplicate", "Другая запись", "+7 (000) 000-00-43", "active"),
+            )
+        for label, number, customer_id, customer_name, account_number in [
+            ("unique", "0000000042", "customer_100042", "Анна Петрова", "100042"),
+            ("multiple-accounts", "8 (000) 000-00-46", "customer_100046", "Мария Смирнова", None),
+            ("unknown", "+70000110042", None, None, None),
+            ("malformed", "unavailable +70000000042", None, None, None),
+            ("multiple-customers", "+70000000043", None, None, None),
+        ]:
+            with self.subTest(label=label):
+                registration = {"provider_call_id": "registered-number-" + label, "caller_phone": number}
+                call = self.voice("POST", "/calls", payload=registration)
+                path = "/calls/" + call["id"]
+                self.assertEqual((call["customer_id"], call["customer_name"], call["account_number"]),
+                                 (customer_id, customer_name, account_number))
+                self.voice("GET", path + "/account", expected=409)
+                self.voice("POST", path + "/connected")
+                if account_number:
+                    account = self.voice("GET", path + "/account")
+                    self.assertEqual(account["number"], account_number)
+                else:
+                    account = None
+                    self.voice("GET", path + "/account", expected=409)
+                self.handoff(path)
+                offer = self.voice("GET", path + "/assignment")
+                self.assertIsNone(self.request("GET", workspace, headers=headers)["current_account"])
+                self.accept(offer, token=OTHER_OPERATOR, expected=404)
+                self.operator("GET", path + "/account", token=OTHER_OPERATOR, expected=404)
+                self.accept(offer)
+                self.voice("POST", path + f"/assignments/{offer['id']}/connected")
+                state = self.request("GET", workspace, headers=headers)
+                self.assertEqual(state["current_account"], account)
+                self.assertEqual(state["calls"][0]["customer_id"], customer_id)
+                if account:
+                    self.assertEqual(self.operator("GET", path + "/account"), account)
+                else:
+                    self.operator("GET", path + "/account", expected=404)
+                ended = self.finish(path)
+                self.assertEqual((ended["customer_id"], ended["account_number"]), (customer_id, account_number))
+                self.assertEqual(self.voice("POST", "/calls", payload=registration), ended)
+                self.operator("POST", "/profile/complete-wrap-up")
+
+    def test_multiple_accounts_require_resolution_within_matched_customer(self):
+        registration = {"provider_call_id": "disambiguate-account", "caller_phone": "+70000000046"}
+        call = self.voice("POST", "/calls", payload=registration)
+        path = "/calls/" + call["id"]
+        self.voice("POST", path + "/connected")
+        self.assertFalse(self.voice("POST", path + "/identify", payload={
+            "account_id": "100042", "apartment": "42",
+        })["identified"])
+        self.voice("GET", path + "/account", expected=409)
+        self.assertTrue(self.voice("POST", path + "/identify", payload={
+            "account_id": "100047", "apartment": "304",
+        })["identified"])
+        self.assertEqual(self.voice("GET", path + "/account")["number"], "100047")
+
+        for call_id, phone in [("revoke-account", "+70000000042"), ("revoke-customer", "+70000000046")]:
+            with self.subTest(call_id=call_id):
+                registration = {"provider_call_id": call_id, "caller_phone": phone}
+                call = self.voice("POST", "/calls", payload=registration)
+                self.assertIsNotNone(call["customer_id"])
+                path = "/calls/" + call["id"]
+                self.voice("POST", path + "/connected")
+                self.voice("POST", path + "/revoke-identification")
+                repeated = self.voice("POST", "/calls", payload=registration)
+                self.assertEqual((repeated["customer_id"], repeated["account_number"]), (None, None))
+                self.voice("GET", path + "/account", expected=409)
 
     def browser_session(self, role):
         with self.open_request("/api/v1/auth/login", method="POST", payload={
@@ -271,7 +355,7 @@ class ContactCenterTest(TestCase):
         self.operator("PATCH", ticket_path, token=OTHER_OPERATOR, payload=case_update, expected=404)
         updated_case = self.operator("PATCH", ticket_path, payload=case_update)
         self.assertEqual((updated_case["status"], updated_case["assigned_employee_id"]), ("in_progress", "operator_1"))
-        self.assertEqual(self.operator("GET", "/profile")["status"], "wrap_up")
+        self.assertEqual(self.operator("GET", "/profile")["status"], "available")
         self.operator("POST", "/profile/complete-wrap-up")
         self.assertEqual(self.operator("GET", "/profile")["status"], "available")
         self.assertEqual(self.request("POST", "/api/v1/operator/profile/complete-wrap-up", headers=browser)["status"], "available")
@@ -371,7 +455,7 @@ class ContactCenterTest(TestCase):
         self.voice("POST", assigned_path + f"/assignments/{connecting['assignment']['id']}/connected")
         self.finish(assigned_path)
         team = self.request("GET", "/api/v1/employees", headers=manager)
-        self.assertEqual(next(item for item in team if item["id"] == "operator_1")["status"], "wrap_up")
+        self.assertEqual(next(item for item in team if item["id"] == "operator_1")["status"], "available")
         self.assertEqual(self.request("GET", snapshot_path, headers=manager)["total"], 1)
 
     def test_manager_analytics_uses_period_department_and_assignment(self):
@@ -732,7 +816,7 @@ class ContactCenterTest(TestCase):
         self.assertEqual(self.voice("POST", ack_path), ack)
         replacement = self.voice("GET", path + "/assignment")
         self.assertEqual((replacement["employee_id"], replacement["state"]), ("operator_3", "offered"))
-        self.assertEqual(self.operator("GET", "/profile")["status"], "wrap_up")
+        self.assertEqual(self.operator("GET", "/profile")["status"], "available")
         self.accept(replacement, token=CONNECTION_OPERATOR)
         self.assertEqual(self.operator("GET", path, token=CONNECTION_OPERATOR)["phase"], "operator_joining")
         connected = self.voice("POST", path + f"/assignments/{replacement['id']}/connected")
@@ -748,6 +832,71 @@ class ContactCenterTest(TestCase):
         employee_offer = self.voice("GET", path + "/assignment")
         self.assertEqual((employee_offer["employee_id"], employee_offer["state"]), ("operator_2", "offered"))
         self.assertEqual(self.accept(employee_offer, token=OTHER_OPERATOR)["state"], "accepted")
+
+    def test_reconciliation_finishes_only_reported_missing_asterisk_calls_after_restart(self):
+        stale, stale_path = self.start_call("asterisk:missing-after-restart")
+        self.handoff(stale_path)
+        assignment = self.voice("GET", stale_path + "/assignment")
+        self.accept(assignment)
+        self.voice("POST", stale_path + f"/assignments/{assignment['id']}/connected")
+        end_command = self.operator("POST", f"/assignments/{assignment['id']}/control", payload={
+            "event_id": "stale-end", "action": "end",
+        })
+        self.assertEqual(self.voice("GET", stale_path + "/commands"), [end_command])
+        message = self.voice("POST", stale_path + "/messages", payload={
+            "event_id": "stale-ticket-consent", "speaker": "customer", "text": "Да, передайте оператору.",
+        })
+        handoff = {
+            "ticket_id": "T-STALE", "customer_request": "Проверить связь", "summary": "Перебои со связью",
+            "customer_report": "Интернет пропадает", "verified_facts": [], "open_question": "Проверить линию",
+            "secondary_questions": [], "confirmed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self.voice("POST", stale_path + "/ticket", payload={
+            "handoff": handoff, "confirmation_message_id": message["id"], "department": DEPARTMENT,
+        })
+        live, live_path = self.start_call("asterisk:still-live")
+        self.handoff(live_path)
+        ringing = self.voice("POST", "/calls", payload={"provider_call_id": "asterisk:missing-ringing"})
+        unmanaged, unmanaged_path = self.start_call("fixture/non-asterisk")
+        self.stop_api()
+        self.start_api()
+
+        list_path, post_path = "/live-asterisk-calls", "/reconcile-calls"
+        self.voice("GET", list_path, token=None, expected=401)
+        self.voice("POST", post_path, token=OPERATOR, payload={"call_ids": [stale["id"]]}, expected=401)
+        self.assertEqual(set(self.voice("GET", list_path)["call_ids"]), {stale["id"], live["id"], ringing["id"]})
+        missing = {"call_ids": [stale["id"], unmanaged["id"], ringing["id"], stale["id"]]}
+        ended = self.voice("POST", post_path, payload=missing)
+        self.assertEqual(set(ended["finished_call_ids"]), {stale["id"], ringing["id"]})
+        self.assertEqual(self.voice("POST", post_path, payload=missing), {"finished_call_ids": []})
+        self.assertEqual(self.voice("GET", list_path), {"call_ids": [live["id"]]})
+        self.assertIsNone(self.voice("GET", stale_path + "/assignment"))
+        self.assertEqual(self.voice("GET", stale_path + "/commands"), [])
+        ended_call = self.operator("GET", stale_path)
+        self.assertEqual((ended_call["status"], ended_call["outcome"]), ("failed", "ticket_created"))
+        self.assertIn(message, ended_call["transcript"])
+        self.assertEqual(self.voice("POST", "/calls/" + ringing["id"] + "/connected")["status"], "abandoned")
+        self.assertEqual(self.voice("POST", unmanaged_path + "/connected")["status"], "active")
+        next_offer = self.voice("GET", live_path + "/assignment")
+        self.assertEqual((next_offer["employee_id"], next_offer["state"]), ("operator_1", "offered"))
+        self.assertEqual(self.operator("GET", "/profile")["status"], "available")
+
+    def test_startup_releases_legacy_wrap_up_without_changing_paused_presence(self):
+        self.stop_api()
+        with closing(sqlite3.connect(self.database, timeout=5)) as db, db:
+            db.execute("UPDATE employees SET status = 'wrap_up' WHERE id = 'operator_1'")
+            db.execute("UPDATE employees SET status = 'paused' WHERE id = 'operator_2'")
+            db.execute("""INSERT INTO cc_workforce (
+                employee_id, role, skills, on_shift, notifications_enabled, sound_enabled, available_since
+            ) VALUES ('operator_1', 'operator', '[]', 0, 1, 1, '2026-11-27 10:00:00')
+            ON CONFLICT(employee_id) DO UPDATE SET on_shift = 0""")
+        self.start_api()
+        previous_wrap_up = self.operator("GET", "/profile")
+        self.assertEqual(previous_wrap_up["status"], "available")
+        self.assertFalse(previous_wrap_up["on_shift"])
+        self.assertFalse(previous_wrap_up["available_for_assignment"])
+        self.assertEqual(self.operator("GET", "/profile", token=OTHER_OPERATOR)["status"], "paused")
+        self.assertEqual(self.operator("POST", "/profile/complete-wrap-up")["status"], "available")
 
     def test_restart_preserves_assignment_transcript_commands_and_sse_cursor(self):
         call, path = self.start_call("provider/restart")

@@ -5,11 +5,13 @@ import sqlite3
 import tempfile
 import unittest
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from aiohttp import WSMsgType
 from aiohttp.test_utils import make_mocked_request
 
 from call_context import HANDOFF_QUESTION, TOOLS, CallContext
@@ -17,6 +19,7 @@ from core_client import CoreClient
 from db_backend import DEPARTMENTS, Database, create_backend, pin_hash
 from iris_admin import migrate
 from realtime_bridge import Ari, Call
+from rtp import RtpSender
 from config import settings
 from sales import Catalog, address_key
 
@@ -66,7 +69,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await self.call('revoke')
         self.assertEqual((await self.call('balance'))['status'], 'verification_required')
 
-    async def test_demo_name_is_available_for_greeting_without_unlocking_account(self):
+    async def test_demo_caller_lookup_provides_name_and_balance_without_pin(self):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute('ALTER TABLE customers ADD COLUMN first_name TEXT')
             db.execute('ALTER TABLE customers ADD COLUMN contract_number TEXT')
@@ -74,15 +77,26 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             db.execute("UPDATE customers SET first_name='Анна', contract_number='DEMO-1', email='anna@example.test'")
             db.execute('DELETE FROM iris_verification')
 
-        found = await self.call('start', phone='8 (000) 000-00-01')
+        found = await self.call('start', phone='8 (000) 000-00-01', use_caller_phone=True)
         self.assertEqual(found, {'status': 'found', 'can_verify': False, 'first_name': 'Анна'})
-        self.assertEqual((await self.call('balance'))['status'], 'verification_required')
+        self.assertEqual((await self.call('balance'))['data']['balance_rub'], 123)
         context = CallContext(None, None)
         context.request = AsyncMock(side_effect=[found, {'status': 'unknown', 'can_verify': False}])
         status = await context.lookup()
         self.assertEqual(context.greeting_question(status), 'Анна, чем я могу вам помочь?')
-        self.assertIn('PIN не настроен', context.context_message(status))
+        self.assertIn('Карточка найдена по входящему номеру', context.context_message(status))
         self.assertEqual(context.greeting_question(await context.lookup()), 'Чем я могу вам помочь?')
+
+    async def test_crm_name_is_available_when_local_session_lookup_fails(self):
+        core = AsyncMock()
+        core.lookup_caller.return_value = {'status': 'found', 'can_verify': False, 'first_name': 'Анна'}
+        context = CallContext(None, '+70000000042', core)
+        context.request = AsyncMock(return_value={'status': 'backend_unavailable'})
+
+        status = await context.lookup()
+
+        core.lookup_caller.assert_awaited_once_with('+70000000042')
+        self.assertEqual(context.greeting_question(status), 'Анна, чем я могу вам помочь?')
 
     async def test_guest_ticket_requires_current_spoken_summary_and_is_idempotent(self):
         await self.call('start')
@@ -196,26 +210,75 @@ class SalesTests(unittest.TestCase):
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_session_preserves_studio_prompt_and_adds_call_rules(self):
         call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
-        studio_prompt = 'Здравствуйте! Вы позвонили в SkyNet. Говори коротко.'
-        updates = []
-
-        async def send(data):
-            updates.append(data['session'].copy())
-
-        call.send_ws = send
-        call.wait_for_session = AsyncMock(side_effect=[{'instructions': studio_prompt}, {}])
+        studio_prompt = 'Говори коротко. В приветствии спроси номер договора.'
+        call.context.greeting_name = 'Анна'
+        call.send_ws = AsyncMock()
+        call.wait_for_session = AsyncMock(side_effect=[{'instructions': studio_prompt}, {
+            'audio': {'output': {'voice': 'vera', 'role': 'casual'}},
+        }])
 
         await call.setup_session('found')
 
-        self.assertEqual(updates[0]['prompt']['id'], settings.yc_prompt_id)
-        self.assertEqual(updates[0]['prompt']['variables'], {'greeting_question': 'Чем я могу вам помочь?'})
-        self.assertNotIn('instructions', updates[0])
-        self.assertTrue(updates[1]['instructions'].startswith(studio_prompt + '\n\n'))
-        self.assertIn('Внутреннее состояние поиска карточки: found.', updates[1]['instructions'])
-        self.assertEqual(updates[1]['tools'], TOOLS)
-        self.assertEqual(updates[1]['audio'], updates[0]['audio'])
-        self.assertNotIn('turn_detection', updates[0]['audio']['input'])
-        call.wait_for_session.assert_awaited_with(updates[1]['instructions'])
+        studio, greeting = [sent.args[0]['session'] for sent in call.send_ws.await_args_list]
+        self.assertEqual(studio['prompt']['id'], settings.yc_prompt_id)
+        self.assertEqual(studio['prompt']['variables'], {'greeting_question': 'Анна, чем я могу вам помочь?'})
+        self.assertNotIn('turn_detection', studio['audio']['input'])
+        self.assertEqual(greeting, {
+            'type': 'realtime', 'tools': [],
+            'instructions': 'Произнеси только эту реплику дословно. «Здравствуйте! Вы позвонили в SkyNet. Анна, чем я могу вам помочь?»',
+        })
+        self.assertIn(studio_prompt, call.conversation_session['instructions'])
+        self.assertIn('Внутреннее состояние поиска карточки: found.', call.conversation_session['instructions'])
+        self.assertEqual(call.conversation_session['tools'], TOOLS)
+        self.assertTrue(call.use_handoff_clips)
+        call.wait_for_session.assert_awaited_with(greeting['instructions'])
+
+    async def test_greeting_restores_conversation_before_forwarding_queued_caller_audio(self):
+        call = Call(SimpleNamespace(backend=None, core=None, rest=AsyncMock()), 'fixture', None)
+        call.bridge_id = 'bridge'
+        call.proto = SimpleNamespace(queue=asyncio.Queue())
+        call.proto.queue.put_nowait(RtpSender().packet(call.silence))
+        restored = asyncio.Event()
+        audio_forwarded = asyncio.Event()
+        events = asyncio.Queue()
+
+        async def send(event):
+            if event['type'] == 'session.update' and event['session'] is call.conversation_session:
+                restored.set()
+            elif event['type'] == 'input_audio_buffer.append':
+                audio_forwarded.set()
+
+        async def messages():
+            while True:
+                yield SimpleNamespace(type=WSMsgType.TEXT, data=json.dumps(await events.get()))
+
+        call.send_ws = AsyncMock(side_effect=send)
+        call.wait_for_session = AsyncMock(side_effect=[{'instructions': 'Говори коротко.'}, {}])
+        call.ws = messages()
+        await call.setup_session('unknown')
+        greeting = call.send_ws.await_args.args[0]['session']['instructions']
+        self.assertIn('Вы позвонили в SkyNet. Чем я могу вам помочь?', greeting)
+        uplink = asyncio.create_task(call.to_yandex())
+        downlink = asyncio.create_task(call.from_yandex())
+        try:
+            async with asyncio.timeout(1):
+                await call.attach()
+                self.assertEqual(call.send_ws.await_args.args[0], {'type': 'response.create'})
+                events.put_nowait({'type': 'response.created', 'response': {'id': 'greeting'}})
+                await restored.wait()
+                self.assertFalse(audio_forwarded.is_set())
+                events.put_nowait({'type': 'session.updated', 'session': call.conversation_session})
+                await audio_forwarded.wait()
+                events.put_nowait({'type': 'input_audio_buffer.speech_started', 'item_id': 'caller'})
+                while call.active_response_id is not None:
+                    await asyncio.sleep(0)
+                self.assertEqual(call.send_ws.await_args.args[0], {
+                    'type': 'response.cancel', 'response_id': 'greeting',
+                })
+        finally:
+            for task in (uplink, downlink):
+                task.cancel()
+            await asyncio.gather(uplink, downlink, return_exceptions=True)
 
     async def test_stale_audio_is_dropped_and_interrupt_truncates_played_audio(self):
         call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
@@ -311,6 +374,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_core_registration_does_not_delay_audio_or_cleanup(self):
         release = asyncio.Event()
         attached = asyncio.Event()
+        closed = asyncio.Event()
 
         async def report(provider_id, phone, connected, finished, *, active, ticket_task):
             self.assertEqual((provider_id, phone), ('asterisk:fixture', '+70000000001'))
@@ -325,22 +389,110 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         core = SimpleNamespace(report_call=AsyncMock(side_effect=report))
         ari = Ari(None, None, core)
         ari.safe_delete = AsyncMock()
+        async def close(call):
+            ari.safe_delete.assert_awaited_once_with('/channels/fixture')
+            closed.set()
+
         channel = {'id': 'fixture', 'caller': {'number': '+70000000001'}}
-        with patch.object(Call, 'start', AsyncMock()), patch.object(Call, 'attach', attach), patch.object(Call, 'close', AsyncMock()):
+        with patch.object(Call, 'start', AsyncMock()), patch.object(Call, 'attach', attach), patch.object(Call, 'close', close):
             await ari.on_event({'type': 'StasisStart', 'channel': channel})
             job = ari.jobs['fixture']
             try:
                 await asyncio.wait_for(attached.wait(), timeout=1)
                 await ari.on_event({'type': 'StasisEnd', 'channel': channel})
-                async with asyncio.timeout(1):
-                    while 'fixture' in ari.calls:
-                        await asyncio.sleep(0)
+                await asyncio.wait_for(closed.wait(), timeout=1)
+                self.assertNotIn('fixture', ari.calls)
                 self.assertFalse(job.done())
-                ari.safe_delete.assert_awaited_once_with('/channels/fixture')
             finally:
                 release.set()
                 await asyncio.wait_for(job, timeout=1)
         core.report_call.assert_awaited_once()
+
+    async def test_reconciliation_only_finishes_asterisk_calls_missing_from_inventory_and_local_jobs(self):
+        def call_id(channel):
+            return 'call_' + sha256(f'asterisk:{channel}'.encode()).hexdigest()
+
+        stale = [call_id(f'stale-{index}') for index in range(101)]
+        core = SimpleNamespace(
+            list_live_asterisk_calls=AsyncMock(return_value={'call_ids': [
+                call_id('active-in-asterisk'), call_id('finishing'), *stale,
+            ]}),
+            reconcile_calls=AsyncMock(),
+        )
+        ari = Ari(None, None, core)
+        ari.jobs['finishing'] = asyncio.get_running_loop().create_future()
+
+        async def inventory(method, path):
+            core.list_live_asterisk_calls.assert_awaited_once()
+            self.assertEqual((method, path), ('GET', '/channels'))
+            return [{'id': 'active-in-asterisk'}]
+
+        ari.rest = AsyncMock(side_effect=inventory)
+        await ari.reconcile_calls()
+        self.assertEqual([entry.args[0] for entry in core.reconcile_calls.await_args_list], [stale[:100], stale[100:]])
+
+        core.reconcile_calls.reset_mock()
+        for inventory_reply in ({'error': 'unavailable'}, [{}]):
+            ari.rest = AsyncMock(return_value=inventory_reply)
+            await ari.reconcile_calls()
+        core.reconcile_calls.assert_not_awaited()
+
+    async def test_disconnect_drains_a_job_already_reporting_its_finish(self):
+        reporting = asyncio.Event()
+        release = asyncio.Event()
+
+        async def report(provider_id, phone, connected, finished, **kwargs):
+            self.assertFalse(await connected)
+            self.assertEqual(await finished, 'abandoned')
+            reporting.set()
+            await release.wait()
+
+        ari = Ari(None, None, SimpleNamespace(report_call=AsyncMock(side_effect=report)))
+        ari.safe_delete = AsyncMock()
+        channel = {'id': 'fixture'}
+        with patch.object(Call, 'close', AsyncMock()):
+            await ari.on_event({'type': 'StasisStart', 'channel': channel})
+            job = ari.jobs['fixture']
+            ari.calls['fixture'].stopping.set()
+            await asyncio.wait_for(reporting.wait(), timeout=1)
+            disconnect = asyncio.create_task(ari.disconnect())
+            try:
+                await asyncio.sleep(0)
+                self.assertFalse(job.cancelled())
+                self.assertFalse(disconnect.done())
+            finally:
+                release.set()
+                await asyncio.wait_for(disconnect, timeout=1)
+        self.assertEqual(ari.jobs, {})
+        ari.safe_delete.assert_awaited_once_with('/channels/fixture')
+
+    async def test_browser_disconnect_stops_transferred_call_before_closing_media(self):
+        ari = SimpleNamespace(
+            backend=None, core=SimpleNamespace(assignment_result=AsyncMock(return_value={'state': 'connected'})),
+            rest=AsyncMock(),
+        )
+        call = Call(ari, 'fixture', None)
+        call.context.saved = {'ticket_id': 'ticket'}
+        call.advance_transfer = AsyncMock()
+        call.ws = SimpleNamespace(close=AsyncMock())
+        connected = asyncio.Event()
+        ended = asyncio.Event()
+
+        async def receive():
+            await connected.wait()
+            ended.set()
+
+        async def close():
+            self.assertTrue(call.stopping.is_set())
+
+        media = SimpleNamespace(
+            channel_id='browser', ended=ended, open_rtp=AsyncMock(), from_browser=receive,
+            to_browser=AsyncMock(side_effect=ended.wait), close=AsyncMock(side_effect=close),
+            ws=SimpleNamespace(send_json=AsyncMock(side_effect=lambda _: connected.set())),
+        )
+        await asyncio.wait_for(call.accept_browser_operator('call-fixture', 'assignment', media), timeout=1)
+        self.assertTrue(call.transferred)
+        media.close.assert_awaited_once()
 
     async def test_core_retries_connected_at_finish_without_changing_call_outcome(self):
         client = CoreClient(None, 'http://127.0.0.1:8000', 'test-token')
@@ -460,20 +612,30 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(call.context.prompt_epoch)
         call.send_ws.assert_not_awaited()
 
-    async def test_spoken_keypad_prompt_can_arm_crm_verification_without_tool_call(self):
-        core = SimpleNamespace(verify_caller=AsyncMock(return_value={'status': 'verified'}))
-        call = Call(SimpleNamespace(backend=None, core=core), 'fixture', '+70000000042')
-        call.context.verification_available = True
-        call.context.core_active = asyncio.get_running_loop().create_future()
-        call.context.core_active.set_result('call-fixture')
-        call.active_response_id = call.audio_response_id = 'pin-prompt'
-        call.current_epoch = call.epoch
-        call.output_transcript = 'Для проверки наберите шестизначный ПИН-код клавишами телефона.'
-        call.on_response_done({'id': 'pin-prompt', 'status': 'completed'})
-        for digit in '57263':
-            self.assertIsNone(await call.context.enter_digit(digit))
-        self.assertEqual(await call.context.enter_digit('1'), 'verified')
-        core.verify_caller.assert_awaited_once_with('call-fixture', '+70000000042', '572631')
+    async def test_crm_tool_reads_linked_account_without_pin_and_stops_after_revocation(self):
+        core = SimpleNamespace(
+            lookup_caller=AsyncMock(return_value={'status': 'found', 'first_name': 'Анна'}),
+            get_account=AsyncMock(return_value={'balance_kopecks': 45000, 'payments': []}),
+            revoke_identification=AsyncMock(),
+        )
+        context = CallContext(None, '+70000000042', core)
+        context.request = AsyncMock(return_value={'status': 'ready'})
+        context.core_active = asyncio.get_running_loop().create_future()
+        context.core_active.set_result('call-fixture')
+        balance = {'name': 'get_balance', 'call_id': 'balance'}
+        self.assertEqual(await context.run_tool(balance, 0, None, '', None), {'status': 'account_unavailable'})
+        core.get_account.assert_not_awaited()
+
+        await context.lookup()
+        balance['call_id'] = 'linked-balance'
+        result = await context.run_tool(balance, 0, None, '', None)
+        self.assertEqual(result['data']['balance_rub'], 450)
+        core.get_account.assert_awaited_once_with('call-fixture')
+        self.assertNotIn('start_customer_verification', {tool['name'] for tool in TOOLS})
+
+        await context.handle_tool('revoke_customer_verification', {}, 0, None, '', None)
+        core.revoke_identification.assert_awaited_once_with('call-fixture')
+        self.assertEqual(await context.run_tool(balance, 0, None, '', None), {'status': 'account_unavailable'})
 
     async def test_connected_operator_skips_ai_status_audio(self):
         call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)

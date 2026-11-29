@@ -162,9 +162,7 @@ def _retire_assignment(db, assignment, state, now):
     employee, profile = _employee(db, assignment.employee_id)
     profile = _profile_for_write(db, employee, profile)
     employee.updated_at = now
-    if assignment.connected_at is not None:
-        employee.status = "wrap_up"
-    elif employee.status in ("available", "busy"):
+    if employee.status in ("available", "busy", "wrap_up"):
         employee.status = "available"
         profile.available_since = now
     if was_connecting and state in ("failed", "expired"):
@@ -372,10 +370,10 @@ def fail_connection(db: Session, call_id: str, assignment_id: str) -> Assignment
     return _assignment(assignment)
 
 
-def release_call(db: Session, call_id: str) -> None:
+def release_call(db: Session, call_id: str) -> bool:
     record = db.get(QueueRecord, call_id)
     if record is None or record.state == "closed":
-        return
+        return False
     now = utc_now()
     assignment = _live_assignment(db, call_id=call_id)
     if assignment is not None:
@@ -385,7 +383,7 @@ def release_call(db: Session, call_id: str) -> None:
     record.state = "closed"
     record.closed_at = now
     _event(db, "queue.closed", now, call_id=call_id)
-    dispatch(db, now)
+    return True
 
 
 def list_commands(db: Session, call_id: str) -> list[VoiceCommand]:
@@ -573,8 +571,8 @@ def _set_presence(db, employee, profile, status, now):
 def set_presence(db: Session, employee_id: str, status: EmployeeStatus) -> EmployeeProfile:
     employee, profile = _employee(db, employee_id)
     assignment = _live_assignment(db, employee_id=employee_id)
-    if (employee.status == "wrap_up" and employee.status != status) or (assignment and assignment.accepted_at):
-        raise OperationConflict("Завершите звонок и постобработку перед сменой статуса")
+    if assignment and assignment.accepted_at:
+        raise OperationConflict("Завершите звонок перед сменой статуса")
     if status in ("busy", "wrap_up") and employee.status != status:
         raise OperationConflict("Статус устанавливается автоматически по состоянию звонка")
     now = utc_now()
@@ -583,6 +581,16 @@ def set_presence(db: Session, employee_id: str, status: EmployeeStatus) -> Emplo
         _requeue(db, db.get(QueueRecord, assignment.call_id), assignment, "declined", now)
     dispatch(db, now)
     return employee_profile(db, employee_id)
+
+
+def release_legacy_wrap_up(db: Session) -> None:
+    live_operator_ids = select(AssignmentRecord.employee_id).where(AssignmentRecord.state.in_(LIVE))
+    legacy = db.execute(select(EmployeeRecord, WorkforceRecord).outerjoin(WorkforceRecord).where(
+        EmployeeRecord.status == "wrap_up", EmployeeRecord.id.not_in(live_operator_ids),
+    )).all()
+    now = utc_now()
+    for employee, profile in legacy:
+        _set_presence(db, employee, profile, "available", now)
 
 
 def complete_wrap_up(db: Session, employee_id: str) -> EmployeeProfile:

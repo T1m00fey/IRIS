@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import type { Account } from '../../features/crm/types'
 import type { Call, CallDetail, Employee, Ticket } from '../../types/operations'
 
 export interface OperatorNote { id: number; call_id: string; text: string; created_at: string }
@@ -10,6 +11,7 @@ export interface OperatorWorkspace {
   browser_audio_available?: boolean
   assignment: { id: string; call_id: string; state: string; offered_at: string; connected_at: string | null } | null
   call_id: string | null
+  current_account: Account | null
   calls: Call[]
   history: Call[]
   tickets: Ticket[]
@@ -22,6 +24,10 @@ export interface PersonalAnalytics {
   daily: { date: string; accepted_calls: number; resolved_tickets: number }[]
 }
 export const workspaceKey = ['operator', 'workspace']
+export function historyCallerName(call: Call) {
+  return call.caller_phone_masked || 'Номер недоступен'
+}
+
 export function useOperatorWorkspace(enabled = true) {
   return useQuery({ queryKey: workspaceKey, queryFn: ({ signal }) => api<OperatorWorkspace>('/api/v1/operator/workspace', { signal }), enabled, refetchInterval: 4000, staleTime: 2000 })
 }

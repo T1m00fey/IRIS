@@ -49,7 +49,7 @@ export function CallsPage({ live = false }: { live?: boolean }) {
       {(status || department || outcome) && <Button variant="ghost" onClick={() => setFilters({})}>Сбросить</Button>}
     </div>
     {query.isPending || query.isError || !query.data.items.length ? <PageState loading={query.isPending} error={query.error} retry={() => void query.refetch()} empty={status || department || outcome ? 'По этим фильтрам звонков нет' : live ? 'Текущих звонков нет' : 'Звонков пока нет'} /> : <section className="panel">
-      <CallsTable calls={query.data.items} />
+      <CallsTable calls={query.data.items} history={!live} />
       <Pagination total={query.data.total} offset={offset} limit={limit} setOffset={value => { const next = new URLSearchParams(filters); next.set('offset', String(value)); setFilters(next) }} />
     </section>}
   </>

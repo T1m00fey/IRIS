@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FileText, Gauge, Headset,
+  AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FileText, Gauge,
   History, Layers3, Phone, PhoneOff, Search, Sparkles, UserRound, VolumeX, Wallet, Wifi,
 } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router'
@@ -16,7 +16,7 @@ import { Transcript } from '../../features/operations/CallContext'
 import { callDepartments, callStatuses, outcomes } from '../../features/operations/labels'
 import { formatDate, formatDuration, formatNumber } from '../../lib/format'
 import type { Call } from '../../types/operations'
-import { useOperatorWorkspace, type OperatorCall, type OperatorWorkspace } from './data'
+import { historyCallerName, useOperatorWorkspace, type OperatorCall, type OperatorWorkspace } from './data'
 import { useBrowserCallAudio } from './BrowserCallAudio'
 import styles from './OperatorDesk.module.css'
 
@@ -46,13 +46,12 @@ function Elapsed({ since }: { since: string }) {
   return Number.isFinite(seconds) ? timerLabel(seconds) : '—'
 }
 
-function CallBanner({ call, brief, assignment, waitingCalls, voiceAvailable, wrapUp, pending, error, transfer, changeTransfer, departmentOptions, runAction, acceptCall, reconnectAudio, browserAudio, browserAudioConnecting, browserAudioConnected, openCurrent }: {
+function CallBanner({ call, brief, assignment, waitingCalls, voiceAvailable, pending, error, transfer, changeTransfer, departmentOptions, runAction, acceptCall, reconnectAudio, browserAudio, browserAudioConnecting, browserAudioConnected, openCurrent }: {
   call?: Call
   brief?: Pick<OperatorCall, 'handoff' | 'crm_checks'>
   assignment: Assignment
   waitingCalls: number
   voiceAvailable: boolean
-  wrapUp: boolean
   pending: boolean
   error: Error | null
   transfer: string
@@ -75,10 +74,10 @@ function CallBanner({ call, brief, assignment, waitingCalls, voiceAvailable, wra
   const disabled = pending || browserAudioConnecting || checkingMicrophone || !voiceAvailable
   const department = call?.department ? callDepartments[call.department] ?? call.department : 'Отдел уточняется'
   const status = offered ? 'Входящий звонок' : connecting ? 'Подключение к звонку' : connected ? 'Активный разговор'
-    : wrapUp ? 'Постобработка' : call ? callStatuses[call.status] : 'Ожидание'
-  const title = call ? callerName(call) : wrapUp ? 'Завершите работу со звонком' : 'Готовность к звонку'
+    : call ? callStatuses[call.status] : 'Ожидание'
+  const title = call ? callerName(call) : 'Готовность к звонку'
   const description = call ? [department, call.account_number && 'Счёт ' + call.account_number].filter(Boolean).join(' · ')
-    : wrapUp ? undefined : waitingCalls > 0 ? 'Звонок ожидает назначения. Предложение появится здесь.'
+    : waitingCalls > 0 ? 'Звонок ожидает назначения. Предложение появится здесь.'
       : 'Назначенный системой звонок появится здесь'
   const otherDepartments = departmentOptions.filter(row => row.code !== call?.department)
   const handoff = brief?.handoff
@@ -108,7 +107,7 @@ function CallBanner({ call, brief, assignment, waitingCalls, voiceAvailable, wra
       {!assignment && call?.ended_at && call.duration_seconds != null && <span className={styles.elapsed}>
         <Clock3 size={15} aria-hidden="true" />Длительность <strong>{formatDuration(call.duration_seconds)}</strong>
       </span>}
-      {browserAudio && voiceAvailable && !assignment && !wrapUp && <>
+      {browserAudio && voiceAvailable && !assignment && <>
         <Button onClick={() => void checkMicrophone()} disabled={checkingMicrophone}>
           {checkingMicrophone ? 'Проверяем микрофон…' : 'Проверить микрофон'}
         </Button>
@@ -141,9 +140,6 @@ function CallBanner({ call, brief, assignment, waitingCalls, voiceAvailable, wra
         </Button>
       </div>}
       {openCurrent && <Button onClick={openCurrent}>Открыть текущий звонок</Button>}
-      {wrapUp && <Button variant="primary" onClick={() => runAction({ path: 'profile/complete-wrap-up' })} disabled={pending}>
-        <Headset size={16} aria-hidden="true" />Завершить постобработку
-      </Button>}
       {!voiceAvailable && <p className={styles.voiceStatus}><VolumeX size={15} aria-hidden="true" />Голосовые функции недоступны</p>}
       {offered && browserAudio && (checkingMicrophone || browserAudioConnecting) && <p className="inline-empty" role="status">
         Проверяем микрофон и готовим звук
@@ -224,7 +220,7 @@ export function OperatorDesk() {
   const [listChoice, setListTab] = useState<'queue' | 'history'>()
   const [search, setSearch] = useState('')
   const [tab, setTab] = useState<'context' | 'history' | 'notes'>('context')
-  const [accountNumber, chooseAccount] = useState('')
+  const [accountChoice, chooseAccount] = useState<{ callId: string; number: string }>()
   const [text, setText] = useState('')
   const [transfer, setTransfer] = useState<{ callId?: string; department: string }>({ department: '' })
   const workspace = useOperatorWorkspace()
@@ -250,11 +246,13 @@ export function OperatorDesk() {
   const brief = currentAssignment?.state === 'offered' || (currentIsSelected && tab === 'context')
     ? undefined
     : currentIsSelected ? detail.data : currentDetail.data
-  const call = offered ? preview : detail.data ?? preview
+  const call = currentIsSelected ? preview ?? detail.data : detail.data ?? preview
+  const currentAccepted = currentAssignment?.state === 'accepted' || currentAssignment?.state === 'connected'
+  const customerId = call?.customer_id
   const customer = useQuery({
-    queryKey: ['operator', 'customers', call?.customer_id],
-    queryFn: ({ signal }) => api<CustomerDetail>('/api/v1/operator/customers/' + encodeURIComponent(call!.customer_id!), { signal }),
-    enabled: Boolean(call?.customer_id && !offered),
+    queryKey: ['operator', 'customers', customerId],
+    queryFn: ({ signal }) => api<CustomerDetail>('/api/v1/operator/customers/' + encodeURIComponent(customerId!), { signal }),
+    enabled: Boolean(customerId && !offered),
   })
   const voiceDepartments = useQuery({
     queryKey: ['operator', 'departments'],
@@ -274,17 +272,21 @@ export function OperatorDesk() {
   })
 
   const accounts = offered ? undefined : customer.data?.accounts
-  const account = accounts?.find(item => item.number === (accountNumber || call?.account_number)) ?? accounts?.[0]
+  const preferredAccount = accountChoice?.callId === call?.id ? accountChoice?.number : undefined
+  const confirmedAccount = currentAccepted && currentIsSelected ? data?.current_account : undefined
+  const account = accounts?.find(item => item.number === preferredAccount)
+    ?? confirmedAccount ?? accounts?.find(item => item.number === call?.account_number)
   const inHistory = data?.history.some(item => item.id === selected)
   const listTab = listChoice ?? (inHistory ? 'history' : 'queue')
-  const items = (listTab === 'queue' ? data?.calls : data?.history) ?? []
+  const showHistory = listTab === 'history'
+  const items = (showHistory ? data?.history : data?.calls) ?? []
   const term = search.trim().toLocaleLowerCase('ru')
-  const visible = items.filter(item => !term || [item.customer_name, item.summary, item.account_number, item.caller_phone_masked]
+  const visible = items.filter(item => !term || [showHistory ? null : item.customer_name, item.summary, item.account_number, item.caller_phone_masked]
     .some(value => value?.toLocaleLowerCase('ru').includes(term)))
   const history = data?.history.filter(item => item.id !== selected && item.customer_id && item.customer_id === call?.customer_id) ?? []
 
   function selectCall(id: string) {
-    chooseAccount('')
+    chooseAccount(undefined)
     setTab('context')
     setText('')
     note.reset()
@@ -329,8 +331,8 @@ export function OperatorDesk() {
         </label>
         {visible.length > 0 ? <div className={'desk-calls ' + styles.calls}>
           {visible.map(item => <button key={item.id} aria-pressed={selected === item.id} onClick={() => selectCall(item.id)}>
-            <span className="avatar" aria-hidden="true">{item.customer_name ? initials(item.customer_name) : <Phone size={16} />}</span>
-            <span><strong>{callerName(item)}</strong><small className={styles.callSnippet}>{item.summary || callStatuses[item.status]}</small></span>
+            <span className="avatar" aria-hidden="true">{!showHistory && item.customer_name ? initials(item.customer_name) : <Phone size={16} />}</span>
+            <span><strong>{showHistory ? historyCallerName(item) : callerName(item)}</strong><small className={styles.callSnippet}>{item.summary || callStatuses[item.status]}</small></span>
             <small className={styles.callTime}>{listTab === 'queue'
               ? <Elapsed since={currentAssignment?.offered_at || item.started_at} />
               : item.duration_seconds != null && <span aria-label={'Длительность ' + formatDuration(item.duration_seconds)}>{timerLabel(item.duration_seconds)}</span>}</small>
@@ -342,7 +344,7 @@ export function OperatorDesk() {
       </section>
 
       <CallBanner call={currentCall} brief={brief} assignment={currentAssignment} waitingCalls={data.waiting_calls} voiceAvailable={data.voice_available}
-        wrapUp={data.employee.status === 'wrap_up'} pending={action.isPending} error={audioError ? new Error(audioError) : action.error}
+        pending={action.isPending} error={audioError ? new Error(audioError) : action.error}
         acceptCall={acceptCall} reconnectAudio={reconnectAudio} browserAudio={browserAudio}
         browserAudioConnected={currentAudio?.status === 'connected'} browserAudioConnecting={audioConnecting}
         transfer={transfer.callId === currentCall?.id ? transfer.department : ''}
@@ -391,9 +393,13 @@ export function OperatorDesk() {
         {call ? <>
           <div className={'desk-identity ' + styles.identity}>
             <span className="avatar" aria-hidden="true">{call.customer_name ? initials(call.customer_name) : <UserRound size={19} />}</span>
-            <div><strong>{callerName(call)}</strong><small>{call.account_number ? 'Лицевой счёт ' + call.account_number : 'Счёт не определён'}</small></div>
+            <div>
+              <strong>{callerName(call)}</strong>
+              <small>{call.account_number ? 'Лицевой счёт ' + call.account_number : 'Счёт не определён'}</small>
+            </div>
           </div>
-          {accounts && accounts.length > 1 && <select className={'field ' + styles.accountSelect} aria-label="Лицевой счёт" value={account?.number} onChange={event => chooseAccount(event.target.value)}>
+          {accounts && accounts.length > 1 && <select className={'field ' + styles.accountSelect} aria-label="Лицевой счёт" value={account?.number ?? ''} onChange={event => chooseAccount({ callId: call.id, number: event.target.value })}>
+            {!account && <option value="" disabled>Выберите лицевой счёт</option>}
             {accounts.map(item => <option key={item.number} value={item.number}>{item.number}</option>)}
           </select>}
           {account && <>
@@ -410,10 +416,10 @@ export function OperatorDesk() {
             </div>)}
           </>}
           {!offered && customer.isFetching && !account && <p className="inline-empty" role="status">Загрузка счёта…</p>}
-          {!offered && customer.isError && !customer.data && <p className="alert" role="alert">{customer.error.message}</p>}
-          {offered && <p className="inline-empty">Данные счёта будут доступны после принятия звонка</p>}
-          {!offered && customer.data && <Button className="customer-open" asChild>
-            <Link to={'/operator/customers/' + encodeURIComponent(customer.data.id)}><UserRound size={16} aria-hidden="true" />Открыть профиль клиента <ArrowUpRight size={16} aria-hidden="true" /></Link>
+          {!offered && customer.isError && !customer.data && !account && <p className="alert" role="alert">{customer.error.message}</p>}
+          {offered && call.account_number && <p className="inline-empty">Данные счёта будут доступны после принятия звонка</p>}
+          {!offered && customerId && <Button className="customer-open" asChild>
+            <Link to={'/operator/customers/' + encodeURIComponent(customerId)}><UserRound size={16} aria-hidden="true" />Открыть профиль клиента <ArrowUpRight size={16} aria-hidden="true" /></Link>
           </Button>}
         </> : <p className="inline-empty">Выберите звонок, чтобы открыть клиентский контекст</p>}
       </aside>

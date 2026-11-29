@@ -60,6 +60,9 @@ async def lifespan(app: FastAPI):
             seed_crm(session)
             seed_operations(session)
         seed_auth(session)
+    if service.enabled():
+        with service.transaction() as session:
+            service.release_legacy_wrap_up(session)
     dispatcher = asyncio.create_task(run_dispatcher()) if service.enabled() else None
     try:
         yield

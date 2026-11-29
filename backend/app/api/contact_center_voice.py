@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, PositiveInt, StringConstraints
+from pydantic import BaseModel, Field, PositiveInt, StringConstraints
 
 from app.api.contact_center import ContactCenterRoute
 from app.core import call_ingest, voice_identity
@@ -68,6 +68,7 @@ class CallerLookup(BaseModel):
 class CallerMatch(BaseModel):
     status: str
     can_verify: bool
+    first_name: str | None = None
 
 
 class VerifyCaller(CallerLookup):
@@ -90,6 +91,31 @@ class FinishCall(BaseModel):
     outcome: CallOutcome
 
 
+class LiveAsteriskCalls(BaseModel):
+    call_ids: list[str]
+
+
+AsteriskCallId = Annotated[str, StringConstraints(pattern=r"^call_[0-9a-f]{64}$")]
+
+
+class ReconcileAsteriskCalls(BaseModel):
+    call_ids: Annotated[list[AsteriskCallId], Field(max_length=100)]
+
+
+class ReconciledAsteriskCalls(BaseModel):
+    finished_call_ids: list[str]
+
+
+@router.get("/live-asterisk-calls")
+def list_live_asterisk_calls() -> LiveAsteriskCalls:
+    return LiveAsteriskCalls(call_ids=call_ingest.live_asterisk_call_ids())
+
+
+@router.post("/reconcile-calls")
+def reconcile_asterisk_calls(data: ReconcileAsteriskCalls) -> ReconciledAsteriskCalls:
+    return ReconciledAsteriskCalls(finished_call_ids=call_ingest.finish_missing_asterisk_calls(data.call_ids))
+
+
 @router.post("/calls")
 def start_call(data: StartCall) -> Call:
     return call_ingest.start_call(data.provider_call_id, data.caller_phone)
@@ -105,10 +131,10 @@ def identify_customer(call_id: str, data: IdentifyCustomer) -> IdentificationRes
     return IdentificationResult(identified=call_ingest.identify_customer(call_id, data.account_id, data.apartment))
 
 
-@router.post("/caller-lookup")
+@router.post("/caller-lookup", response_model_exclude_none=True)
 def lookup_caller(data: CallerLookup) -> CallerMatch:
-    found, can_verify = voice_identity.lookup(data.caller_phone)
-    return CallerMatch(status="found" if found else "unknown", can_verify=can_verify)
+    found, can_verify, first_name = voice_identity.lookup(data.caller_phone)
+    return CallerMatch(status="found" if found else "unknown", can_verify=can_verify, first_name=first_name)
 
 
 @router.post("/calls/{call_id}/verify-caller")

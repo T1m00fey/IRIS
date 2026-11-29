@@ -105,7 +105,7 @@ function CallHistory({ calls }: { calls: Call[] }) {
     {calls.length > 0 ? <ul className={styles.history + ' work-items'}>
       {calls.slice(0, 5).map(call => <li key={call.id}>
         <div>
-          <Link className="text-link" to={'/workspace?call=' + encodeURIComponent(call.id)}>{call.customer_name || call.caller_phone_masked || 'Звонок ' + call.id}</Link>
+          <Link className="text-link" to={'/workspace?call=' + encodeURIComponent(call.id)}>{call.caller_phone_masked || 'Номер недоступен'}</Link>
           <small>{call.outcome === 'unknown' ? 'Без указанного результата' : callOutcomes[call.outcome]} · {formatDate(call.ended_at)}</small>
         </div>
       </li>)}

@@ -136,7 +136,7 @@ export function AppShell() {
         <div className="topbar-end">
           {employee && <label className="presence" data-status={employee.status}>
             <i aria-hidden="true" />
-            <select aria-label="Рабочий статус" disabled={changeStatus.isPending || employee.status === 'busy' || employee.status === 'wrap_up'}
+            <select aria-label="Рабочий статус" disabled={changeStatus.isPending || employee.status === 'busy'}
               value={employee.status} onChange={event => changeStatus.mutate(event.target.value as EmployeeStatus)}>
               {Object.entries(employeeStatuses).filter(([value]) => !['busy', 'wrap_up'].includes(value) || value === employee.status)
                 .map(([value, label]) => <option key={value} value={value}>{label}</option>)}

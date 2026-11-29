@@ -12,7 +12,7 @@ import { departments, employeeStatuses, employeeTones, outcomes, priorities, tic
 import type { CustomerDetail, Incident } from '../../features/crm/types'
 import { formatDate, formatDuration, formatNumber } from '../../lib/format'
 import type { Call, Ticket } from '../../types/operations'
-import { moscowDay, useOperatorWorkspace, usePersonalAnalytics, type OperatorWorkspace } from './data'
+import { historyCallerName, moscowDay, useOperatorWorkspace, usePersonalAnalytics, type OperatorWorkspace } from './data'
 import styles from './OperatorHome.module.css'
 
 type HomeTicket = Ticket & { queued_at?: string }
@@ -152,7 +152,7 @@ function RecentCalls({ calls }: { calls: FinishedCall[] }) {
     {calls.length ? <ul className={styles.callList + ' work-items'}>
       {calls.map(call => <li key={call.id}>
         <div>
-          <Link className="text-link" to={'/workspace?call=' + encodeURIComponent(call.id)}>{call.customer_name || call.caller_phone_masked || 'Звонок ' + call.id}</Link>
+          <Link className="text-link" to={'/workspace?call=' + encodeURIComponent(call.id)}>{historyCallerName(call)}</Link>
           <small>{outcomes[call.outcome]}</small>
         </div>
         <div className={styles.callTime}>

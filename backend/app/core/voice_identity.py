@@ -5,46 +5,63 @@ from getpass import getpass
 from secrets import compare_digest
 from typing import Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.credentials import encode_password, verify_password
 from app.core import call_ingest
-from app.core.crm_models import Account, AccountVoicePin, Customer
+from app.core.crm import caller_phone_digits, customer_for_caller_phone
+from app.core.crm_models import Account, AccountVoicePin
 from app.core.operations import utc_now
 from app.core.schemas import CallStatus
-from app.database import SessionLocal, phone_digits
+from app.database import SessionLocal
 
 
 VerificationStatus = Literal["verified", "incorrect_pin", "verification_locked", "verification_unavailable"]
 
 
-def candidates(db: Session, phone: str):
-    digits = phone_digits(phone)
-    if not 7 <= len(digits) <= 15:
-        return []
+def pin_accounts(db: Session, customer_id: str):
     return db.execute(
         select(Account, AccountVoicePin)
-        .join(Customer, Customer.id == Account.customer_id)
-        .outerjoin(AccountVoicePin, AccountVoicePin.account_number == Account.number)
-        .where(func.phone_digits(Customer.phone) == digits)
+        .join(AccountVoicePin, AccountVoicePin.account_number == Account.number)
+        .where(Account.customer_id == customer_id).limit(2)
     ).all()
 
 
-def lookup(phone: str) -> tuple[bool, bool]:
+def given_name(full_name: str) -> str | None:
+    parts = full_name.split()
+    if not parts:
+        return None
+    if len(parts) == 3 and parts[2].casefold().endswith(("ич", "вна", "чна")):
+        # CRM also stores Russian names in surname–given name–patronymic order.
+        return parts[1]
+    return parts[0]
+
+
+def lookup(phone: str) -> tuple[bool, bool, str | None]:
     with SessionLocal() as db:
-        accounts = candidates(db, phone)
-        return bool(accounts), sum(pin is not None for _, pin in accounts) == 1
+        customer = customer_for_caller_phone(db, caller_phone_digits(phone))
+        if customer is None:
+            return False, False, None
+        return True, len(pin_accounts(db, customer.id)) == 1, given_name(customer.full_name)
 
 
 def verify(call_id: str, phone: str, pin: str) -> VerificationStatus:
     with call_ingest.write_session() as db:
         call = call_ingest.require_call(db, call_id)
-        supplied = call_ingest.caller_digest(phone_digits(phone))
-        if (call.status != CallStatus.ACTIVE or not supplied or not call.caller_phone_digest
-                or not compare_digest(supplied, call.caller_phone_digest)):
+        digits = caller_phone_digits(phone)
+        forms = [digits]
+        if len(digits) == 11 and digits.startswith("7"):
+            forms.append(digits[1:])  # In-flight calls may still have the pre-migration digest.
+        if call.status != CallStatus.ACTIVE or not call.caller_phone_digest or not any(
+            supplied and compare_digest(supplied, call.caller_phone_digest)
+            for supplied in map(call_ingest.caller_digest, forms)
+        ):
             return "verification_unavailable"
-        matches = [(account, access) for account, access in candidates(db, phone) if access is not None]
+        customer = customer_for_caller_phone(db, digits)
+        if customer is None:
+            return "verification_unavailable"
+        matches = pin_accounts(db, customer.id)
         if len(matches) != 1:
             return "verification_unavailable"
         account, access = matches[0]

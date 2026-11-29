@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, ForeignKey
+from sqlalchemy import JSON, ForeignKey, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -25,6 +25,7 @@ class CallRecord(Base):
     account_number: Mapped[str | None] = mapped_column(ForeignKey("accounts.number"), index=True)
     caller_phone_masked: Mapped[str | None]
     caller_phone_digest: Mapped[str | None]
+    asterisk_managed: Mapped[bool] = mapped_column(server_default=false())
     started_at: Mapped[datetime] = mapped_column(index=True)
     connected_at: Mapped[datetime | None]
     ended_at: Mapped[datetime | None]

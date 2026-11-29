@@ -156,11 +156,12 @@ class Database:
         if number is None:
             return None, False, None
         with closing(self.connect('ro')) as db:
-            row = db.execute('''SELECT c.*, v.customer_id IS NOT NULL AS has_pin FROM customers c
+            rows = db.execute('''SELECT c.*, v.customer_id IS NOT NULL AS has_pin FROM customers c
                                 LEFT JOIN iris_verification v ON v.customer_id = c.id
-                                WHERE c.phone_e164 = ? AND c.is_test = 1''', (number,)).fetchone()
-        if row is None:
+                                WHERE c.phone_e164 = ? AND c.is_test = 1 LIMIT 2''', (number,)).fetchall()
+        if len(rows) != 1:
             return None, False, None
+        row = rows[0]
         name = None
         if {'first_name', 'contract_number', 'email'} <= set(row.keys()):
             contract = row['contract_number'] or ''
@@ -285,7 +286,8 @@ def create_backend(path, catalog_path=None, coverage_path=None):
             except sqlite3.Error:
                 sessions[call_id] = Session(phone, None)
                 return {'status': 'unavailable'}
-            sessions.setdefault(call_id, Session(phone, customer_id))
+            sessions.setdefault(call_id, Session(phone, customer_id,
+                                                 verified=bool(customer_id and body.get('use_caller_phone') is True)))
             result = {'status': 'found' if customer_id else 'unknown', 'can_verify': has_pin}
             if first_name:
                 result['first_name'] = first_name

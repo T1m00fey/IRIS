@@ -7,10 +7,11 @@ import os
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, PositiveInt, StringConstraints, validate_call
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.core.crm import account_detail
+from app.core.contact_center import service
+from app.core.crm import account_detail, caller_phone_digits, customer_for_caller_phone
 from app.core.crm_models import Account, Customer
 from app.core.crm_schemas import AccountDetail
 from app.core.operations import OperationConflict, RecordNotFound, call_item, get_ticket, message_item, utc_now
@@ -18,11 +19,12 @@ from app.core.operations_models import (
     CallMessageRecord, CallMessageSource, CallRecord, HandoffConfirmation, OperationEvent, TicketRecord,
 )
 from app.core.schemas import Call, CallMessage, CallOutcome, CallPhase, CallStatus, Department, Handoff, Ticket
-from app.database import SessionLocal, phone_digits
+from app.database import SessionLocal
 
 
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 FinalStatus = Literal[CallStatus.COMPLETED, CallStatus.ABANDONED, CallStatus.FAILED]
+LIVE_STATUSES = (CallStatus.RINGING, CallStatus.ACTIVE)
 
 
 class MessageInput(BaseModel):
@@ -71,10 +73,17 @@ def start_call(provider_call_id: Identifier, caller_phone: str | None = None) ->
         record = db.get(CallRecord, call_id)
         if record is None:
             timestamp = utc_now()
-            digits = phone_digits(caller_phone or "")
+            digits = caller_phone_digits(caller_phone or "")
             phone_masked = f"*** {digits[-2:]}" if len(digits) >= 7 else None
+            customer = customer_for_caller_phone(db, digits)
+            customer_id = customer.id if customer else None
+            account_numbers = db.scalars(
+                select(Account.number).where(Account.customer_id == customer_id).limit(2),
+            ).all() if customer_id is not None else []
             record = CallRecord(
                 id=call_id, caller_phone_masked=phone_masked, caller_phone_digest=caller_digest(digits),
+                customer_id=customer_id, account_number=account_numbers[0] if len(account_numbers) == 1 else None,
+                asterisk_managed=provider_call_id.startswith("asterisk:") and provider_call_id != "asterisk:",
                 started_at=timestamp,
                 status=CallStatus.RINGING, outcome=CallOutcome.UNKNOWN,
             )
@@ -124,7 +133,7 @@ def attach_verified_account(db: Session, record: CallRecord, account: Account) -
     record.account_number = account.number
     db.add(OperationEvent(
         call_id=record.id, type="call.identified", created_at=utc_now(),
-        details="Счёт абонента подтверждён", resources=["calls", "customers", "dashboard"],
+        details="Счёт абонента подтверждён", resources=["calls", "customers", "dashboard", "workspace"],
     ))
     return True
 
@@ -132,12 +141,12 @@ def attach_verified_account(db: Session, record: CallRecord, account: Account) -
 def revoke_identification(call_id: str) -> None:
     with write_session() as db:
         record = require_call(db, call_id)
-        if record.status == CallStatus.ACTIVE and record.account_number and not record.handoff:
+        if record.status == CallStatus.ACTIVE and record.customer_id is not None and not record.handoff:
             record.customer_id = None
             record.account_number = None
             db.add(OperationEvent(
                 call_id=record.id, type="call.identification_revoked", created_at=utc_now(),
-                details="Привязка к счёту снята", resources=["calls", "customers", "dashboard"],
+                details="Привязка к клиенту снята", resources=["calls", "customers", "dashboard", "workspace"],
             ))
 
 
@@ -145,10 +154,10 @@ def get_account_details(call_id: str) -> AccountDetail:
     with SessionLocal() as db:
         record = require_call(db, call_id)
         if record.status != CallStatus.ACTIVE or record.customer_id is None or record.account_number is None:
-            raise OperationConflict("Данные счёта доступны после идентификации в активном звонке")
+            raise OperationConflict("Данные счёта доступны после привязки счёта к активному звонку")
         account = db.get(Account, record.account_number)
         if account is None or account.customer_id != record.customer_id:
-            raise OperationConflict("Лицевой счёт не подтверждён для звонка")
+            raise OperationConflict("Лицевой счёт не привязан к звонку")
         return account_detail(account)
 
 
@@ -239,7 +248,7 @@ def confirm_ticket(
         elif department not in tuple(Department):
             raise OperationConflict("Отдел обращения недоступен")
         if account_number is not None and account_number != record.account_number:
-            raise OperationConflict("Лицевой счёт не подтверждён для звонка")
+            raise OperationConflict("Лицевой счёт не привязан к звонку")
         confirmation = db.get(CallMessageRecord, confirmation_message_id)
         if confirmation is None or confirmation.call_id != call_id or confirmation.speaker != "customer":
             raise OperationConflict("Для подтверждения нужна реплика абонента из текущего звонка")
@@ -279,26 +288,48 @@ def confirm_ticket(
 
 @validate_call
 def finish_call(call_id: Identifier, status: FinalStatus, outcome: CallOutcome) -> Call:
-    from app.core.contact_center import service
-
     with write_session() as db:
         record = require_call(db, call_id)
-        if record.status in (CallStatus.RINGING, CallStatus.ACTIVE):
-            if record.status == CallStatus.RINGING and status == CallStatus.COMPLETED:
-                raise OperationConflict("Для завершения разговора звонок должен быть принят")
-            if record.outcome == CallOutcome.TICKET_CREATED:
-                outcome = CallOutcome.TICKET_CREATED
-            elif outcome == CallOutcome.TICKET_CREATED:
-                raise OperationConflict("Подтверждённое обращение для звонка отсутствует")
-            record.ended_at = utc_now()
-            record.caller_phone_digest = None
-            record.status = status
-            record.phase = None
-            record.outcome = outcome
-            db.add(OperationEvent(
-                call_id=call_id, type="call.ended", created_at=record.ended_at,
-                details="Звонок завершён", resources=["calls", "dashboard", "customers"],
-            ))
-            if service.enabled():
-                service.release_call(db, call_id)
+        if record.status in LIVE_STATUSES and _finish_live_call(db, record, status, outcome):
+            service.dispatch(db)
         return current_call(db, record)
+
+
+def _finish_live_call(db: Session, record: CallRecord, status: FinalStatus, outcome: CallOutcome) -> bool:
+    if record.status == CallStatus.RINGING and status == CallStatus.COMPLETED:
+        raise OperationConflict("Для завершения разговора звонок должен быть принят")
+    if record.outcome == CallOutcome.TICKET_CREATED:
+        outcome = CallOutcome.TICKET_CREATED
+    elif outcome == CallOutcome.TICKET_CREATED:
+        raise OperationConflict("Подтверждённое обращение для звонка отсутствует")
+    record.ended_at = utc_now()
+    record.caller_phone_digest = None
+    record.status = status
+    record.phase = None
+    record.outcome = outcome
+    db.add(OperationEvent(
+        call_id=record.id, type="call.ended", created_at=record.ended_at,
+        details="Звонок завершён", resources=["calls", "dashboard", "customers"],
+    ))
+    return service.enabled() and service.release_call(db, record.id)
+
+
+def live_asterisk_call_ids() -> list[str]:
+    with SessionLocal() as db:
+        return list(db.scalars(select(CallRecord.id).where(
+            CallRecord.asterisk_managed, CallRecord.status.in_(LIVE_STATUSES),
+        ).order_by(CallRecord.id)))
+
+
+def finish_missing_asterisk_calls(call_ids: list[str]) -> list[str]:
+    with write_session() as db:
+        calls = db.scalars(select(CallRecord).where(
+            CallRecord.id.in_(call_ids), CallRecord.asterisk_managed, CallRecord.status.in_(LIVE_STATUSES),
+        ).order_by(CallRecord.id)).all()
+        released = False
+        for call in calls:
+            status = CallStatus.ABANDONED if call.status == CallStatus.RINGING else CallStatus.FAILED
+            released |= _finish_live_call(db, call, status, CallOutcome.UNKNOWN)
+        if released:
+            service.dispatch(db)
+        return [call.id for call in calls]

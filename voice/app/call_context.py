@@ -21,8 +21,6 @@ CONSENT_QUESTION = re.compile(
     r'\s*[?!.]?(?:\s+(?:пожалуйста,?\s+)?(?:оставайтесь|останьтесь) на линии[.!]?)?\s*$',
     re.IGNORECASE,
 )
-PIN_INPUT_PROMPT = re.compile(r'\b(?:пин|pin|шесть цифр|код)\b', re.IGNORECASE)
-PHONE_KEYPAD = re.compile(r'\b(?:клавиш\w*|клавиатур\w*|кнопк\w*|наберите|введите)\b', re.IGNORECASE)
 
 
 def field(type_, values=None):
@@ -73,12 +71,11 @@ TOOLS = [
           'preferences': field('string'), 'unresolved_questions': {'type': 'array', 'items': field('string')},
           'connect_operator': field('boolean'), 'actions_taken': {'type': 'array', 'items': field('string')}},
          ('department', 'category', 'description', 'spoken_description')),
-    tool('start_customer_verification', 'Начать проверку доступа к договору. Код принимается только клавишами телефона.'),
-    tool('revoke_customer_verification', 'Вызови, если абонент сообщает, что договор ему не принадлежит или этот договор не подходит.'),
-    tool('get_customer_details', 'Проверить текущие услуги, тариф договора и статус линии после проверки доступа.'),
-    tool('get_balance', 'Проверить баланс, задолженность и дату последнего платежа после проверки доступа.'),
+    tool('revoke_customer_verification', 'Вызови, если абонент сообщает, что найденная карточка или счёт ему не принадлежат.'),
+    tool('get_customer_details', 'Проверить текущие услуги, тариф и статус линии по счёту, найденному по входящему номеру.'),
+    tool('get_balance', 'Проверить баланс, задолженность и дату последнего платежа по найденному счёту.'),
     tool('get_payments', 'Получить известные платежи и статусы. unavailable означает отсутствие данных для проверки.'),
-    tool('get_active_incidents', 'Проверить известные активные инциденты по адресу проверенного договора.'),
+    tool('get_active_incidents', 'Проверить известные активные инциденты по адресу найденного счёта.'),
     tool('get_tariffs', 'Каталог публичных тарифов для физлиц. Без адресной проверки цены и скорости предварительные.',
          {'segment': field('string', SEGMENTS), 'address': field('string')}),
     tool('check_connection_availability', 'Проверить точный адрес, включая населённый пункт и дом. unknown означает, что доступность неизвестна.',
@@ -111,12 +108,10 @@ critical_issues — отдел по самым значимым проблема
 нерешённую проблему или спор, передай его в critical_issues. Если проверка обычного вопроса недоступна,
 объясни, какие данные недоступны. Направь запрос специалисту по его теме и значимости.
 Если проблема техническая и значимость подтверждена, выбери critical_issues и сохрани технические факты в карточке.
-Договор, платежи и баланс проверяй инструментами. Для проверки доступа не проси диктовать телефон или номер договора.
-При запросе баланса, оплаты, тарифа действующего договора или другой защищённой информации сначала вызови нужный инструмент.
-При verification_required вызови start_customer_verification до ответа. При enter_pin попроси набрать шесть цифр PIN договора клавишами телефона.
-Попроси не произносить PIN вслух. Если проверка недоступна, предложи обращение специалисту.
-Проверяй договор только для защищённых данных. Для общей диагностики, новой заявки и консультации о тарифах
-проверка договора не нужна. Если инструмент сообщил, что проверка или адрес недоступны, не повторяй тот же вызов
+Карточка клиента подбирается автоматически по входящему номеру. Не спрашивай номер договора, телефон или PIN для поиска
+карточки, даже если другие инструкции требуют проверку. Сначала выслушай причину звонка. Если клиент спрашивает о балансе,
+платежах или действующем тарифе, вызови нужный инструмент и ответь по его результату. Если счёт недоступен,
+предложи помощь специалиста. Если инструмент сообщил, что счёт или адрес недоступны, не повторяй тот же вызов
 без новых сведений от клиента.
 Новый клиент может получить консультацию и оставить обращение без договора. В продажах уточни населённый пункт,
 адрес дома, квартиру или частный дом, бюджет в месяц, число пользователей и устройств, работу, видеозвонки,
@@ -140,12 +135,9 @@ class CallContext:
         self.number = number
         self.core = core
         self.core_active = None
-        self.verified = False
+        self.caller_found = False
         self.call_id = uuid.uuid4().hex
-        self.verification_available = False
         self.greeting_name = None
-        self.collecting_pin = False
-        self.pin_digits = ''
         self.version = None
         self.summary = ''
         self.summary_text = ''
@@ -167,20 +159,22 @@ class CallContext:
         return {'status': 'backend_unavailable'}
 
     async def lookup(self):
-        result = await self.request('start', phone=self.number, crm=self.core is not None)
-        if self.core is not None:
-            match = await self.core.lookup_caller(self.number) if result['status'] == 'ready' else None
+        if self.core is None:
+            result = await self.request('start', phone=self.number, use_caller_phone=True)
+        else:
+            _, match = await asyncio.gather(
+                self.request('start', phone=self.number, crm=True), self.core.lookup_caller(self.number),
+            )
             result = match or {'status': 'unavailable'}
         status = result['status']
-        self.verification_available = status == 'found' and result.get('can_verify') is True
+        self.caller_found = status == 'found'
         name = result.get('first_name')
         self.greeting_name = None
         if status == 'found' and isinstance(name, str):
             name = name.strip()
             if len(name) <= 40 and re.fullmatch(r'[А-ЯЁа-яё]+(?:[- ][А-ЯЁа-яё]+)*', name):
                 self.greeting_name = name
-        log.info('IRIS CALLER LOOKUP: %s, named_greeting=%s, pin_available=%s',
-                 status, bool(self.greeting_name), self.verification_available)
+        log.info('IRIS CALLER LOOKUP: %s, named_greeting=%s', status, bool(self.greeting_name))
         return status
 
     def greeting_question(self, lookup_status):
@@ -191,11 +185,7 @@ class CallContext:
     def context_message(self, lookup_status):
         call_state = f'Внутреннее состояние поиска карточки: {lookup_status}.'
         if lookup_status == 'found':
-            call_state += ' Карточка найдена по входящему номеру. Если клиент спрашивает, подтверди это.'
-            if not self.verification_available:
-                call_state += (' Для этой карточки PIN не настроен. При запросе защищённых данных скажи, '
-                               'что карточка найдена, но проверка доступа по PIN пока недоступна. '
-                               'Не проси вводить PIN и предложи передать обращение специалисту.')
+            call_state += ' Карточка найдена по входящему номеру. Для сведений о счёте используй инструменты.'
         elif lookup_status == 'unknown':
             call_state += (' Если клиент спрашивает про договор, скажи, что по входящему номеру карточка не найдена. '
                            'Помоги с общей диагностикой или с вопросом о новом подключении.')
@@ -203,37 +193,16 @@ class CallContext:
             call_state += ' Если клиент спрашивает про договор, скажи, что проверить карточку сейчас не удалось.'
         return f'{INSTRUCTIONS}\n{call_state}'
 
-    async def enter_digit(self, digit):
-        if not self.collecting_pin or digit not in '0123456789' or len(digit) != 1:
-            return None
-        self.pin_digits += digit
-        if len(self.pin_digits) != 6:
-            return None
-        pin, self.pin_digits = self.pin_digits, ''
-        self.collecting_pin = False
-        if self.core is not None:
-            self.verified = False
-            call_id = await self.core_active if self.core_active is not None else None
-            result = await self.core.verify_caller(call_id, self.number, pin) if call_id else None
-            status = result['status'] if result else 'verification_unavailable'
-            self.verified = status == 'verified'
-            return status
-        return (await self.request('verify', pin=pin))['status']
-
-    def arm_keypad_from_prompt(self, text):
-        # Studio may voice the keypad prompt before emitting its function call.
-        if (self.core is not None and self.verification_available and not self.verified
-                and not self.collecting_pin and PIN_INPUT_PROMPT.search(text) and PHONE_KEYPAD.search(text)):
-            self.collecting_pin = True
-            self.pin_digits = ''
-
     async def read_crm(self, action):
-        if not self.verified:
-            return {'status': 'verification_required'}
-        call_id = await self.core_active
-        account = await self.core.get_account(call_id)
-        if account is None:
-            return {'status': 'backend_unavailable'}
+        if not self.caller_found:
+            return {'status': 'account_unavailable'}
+        if self.core is None:
+            result = await self.request(action)
+            return result if self.caller_found else {'status': 'account_unavailable'}
+        call_id = await self.core_active if self.core_active is not None else None
+        account = await self.core.get_account(call_id) if call_id else None
+        if not self.caller_found or account is None:
+            return {'status': 'account_unavailable'}
         data = account_data(account, action)
         await self.request('crm_checked', action_name=action, has_entries=bool(data))
         return {'status': 'found', 'data': data}
@@ -254,14 +223,11 @@ class CallContext:
         return result
 
     async def handle_tool(self, name, args, epoch, user_item_id, transcript, transfer):
-        if name == 'start_customer_verification':
-            self.pin_digits = ''
-            self.collecting_pin = self.verification_available
-            return {'status': 'enter_pin' if self.collecting_pin else 'verification_unavailable'}
         if name == 'revoke_customer_verification':
-            self.collecting_pin = False
-            self.verification_available = False
-            self.verified = False
+            self.caller_found = False
+            for tool_id, result in tuple(self.tool_results.items()):
+                if 'data' in result:
+                    self.tool_results.pop(tool_id)
             if self.core_active is not None:
                 call_id = await self.core_active
                 if call_id:
@@ -269,7 +235,7 @@ class CallContext:
             return await self.request('revoke')
         if name in TOOL_ACTIONS:
             action = TOOL_ACTIONS[name]
-            if self.core is not None and action in CRM_ACTIONS:
+            if action in CRM_ACTIONS:
                 return await self.read_crm(action)
             result = await self.request(action, **{key: value for key, value in args.items() if key != 'call_id'})
             if name == 'recommend_tariff' and result['status'] in ('recommended', 'conditional', 'no_match'):

@@ -3553,6 +3553,102 @@
         }
       }
     },
+    "/api/v1/voice/live-asterisk-calls": {
+      "get": {
+        "tags": [
+          "Voice"
+        ],
+        "summary": "List Live Asterisk Calls",
+        "operationId": "list_live_asterisk_calls_api_v1_voice_live_asterisk_calls_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveAsteriskCalls"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нужен сервисный токен Voice"
+          },
+          "404": {
+            "description": "Звонок или связанная запись не найдены"
+          },
+          "409": {
+            "description": "Событие несовместимо с текущим состоянием"
+          },
+          "503": {
+            "description": "Интеграция Voice не настроена"
+          }
+        },
+        "security": [
+          {
+            "VoiceBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/voice/reconcile-calls": {
+      "post": {
+        "tags": [
+          "Voice"
+        ],
+        "summary": "Reconcile Asterisk Calls",
+        "operationId": "reconcile_asterisk_calls_api_v1_voice_reconcile_calls_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileAsteriskCalls"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReconciledAsteriskCalls"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Нужен сервисный токен Voice"
+          },
+          "404": {
+            "description": "Звонок или связанная запись не найдены"
+          },
+          "409": {
+            "description": "Событие несовместимо с текущим состоянием"
+          },
+          "503": {
+            "description": "Интеграция Voice не настроена"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "VoiceBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/voice/calls": {
       "post": {
         "tags": [
@@ -5518,6 +5614,17 @@
           "can_verify": {
             "type": "boolean",
             "title": "Can Verify"
+          },
+          "first_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Name"
           }
         },
         "type": "object",
@@ -6768,6 +6875,22 @@
         ],
         "title": "JoinCredentials"
       },
+      "LiveAsteriskCalls": {
+        "properties": {
+          "call_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Call Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "call_ids"
+        ],
+        "title": "LiveAsteriskCalls"
+      },
       "LoginInput": {
         "properties": {
           "username": {
@@ -7391,6 +7514,16 @@
             "type": "array",
             "title": "Calls"
           },
+          "current_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "history": {
             "items": {
               "$ref": "#/components/schemas/Call"
@@ -7424,6 +7557,7 @@
           "assignment",
           "call_id",
           "calls",
+          "current_account",
           "history",
           "tickets",
           "waiting_calls",
@@ -7767,6 +7901,40 @@
           "event_id"
         ],
         "title": "QueueRequest"
+      },
+      "ReconcileAsteriskCalls": {
+        "properties": {
+          "call_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^call_[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Call Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "call_ids"
+        ],
+        "title": "ReconcileAsteriskCalls"
+      },
+      "ReconciledAsteriskCalls": {
+        "properties": {
+          "finished_call_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Finished Call Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "finished_call_ids"
+        ],
+        "title": "ReconciledAsteriskCalls"
       },
       "Specialization": {
         "type": "string",

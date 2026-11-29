@@ -22,7 +22,7 @@ from app.core.contact_center.schemas import (
 )
 from app.core.crm import account_detail, customer_summary
 from app.core.crm_models import Account, Customer
-from app.core.crm_schemas import CustomerDetail
+from app.core.crm_schemas import AccountDetail, CustomerDetail
 from app.core.operations_models import CallRecord, TicketRecord
 from app.core.schemas import Call, CallDetail, CallEvent, CallStatus, Ticket, TicketStatus
 
@@ -66,6 +66,7 @@ class OperatorWorkspace(BaseModel):
     assignment: Assignment | None
     call_id: str | None
     calls: list[Call]
+    current_account: AccountDetail | None
     history: list[Call]
     tickets: list[Ticket]
     waiting_calls: int
@@ -95,14 +96,22 @@ def workspace(employee_id: Operator) -> OperatorWorkspace:
         context = service.workspace(db, employee_id)
         waiting = service.list_queue(db, employee_id)
         calls = []
+        current_account = None
         if context.call_id:
             calls = operations.list_calls(db, [CallRecord.id == context.call_id], 1, 0).items
+        if context.assignment and context.assignment.state in ("accepted", "connected"):
+            call = db.get(CallRecord, context.assignment.call_id)
+            if call and call.status == CallStatus.ACTIVE and call.customer_id and call.account_number:
+                account = db.get(Account, call.account_number)
+                if account and account.customer_id == call.customer_id:
+                    current_account = account_detail(account)
         history = operations.list_calls(db, [
             CallRecord.status.not_in(LIVE_CALLS), CallRecord.id.in_(service.operator_call_ids(db, employee_id)),
         ], 30, 0)
         tickets = operations.list_tickets(db, [contact_center.case_visibility(db, employee_id)], 20, 0, "newest")
     return OperatorWorkspace(
         **context.model_dump(), calls=calls, history=history.items, tickets=tickets.items,
+        current_account=current_account,
         waiting_calls=len(waiting), voice_available=voice_available(), browser_audio_available=browser_audio_available(),
     )
 

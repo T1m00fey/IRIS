@@ -56,9 +56,11 @@ class CoreClient:
             return {"status": "unknown", "can_verify": False}
         return await self.post("caller lookup", f"{self.voice_url}/caller-lookup", {"caller_phone": phone})
 
-    async def verify_caller(self, call_id, phone, pin):
-        return await self.post("verify caller", f"{self.call_url(call_id)}/verify-caller",
-                               {"caller_phone": phone, "pin": pin})
+    async def list_live_asterisk_calls(self):
+        return await self.request("GET", "list live Asterisk calls", f"{self.voice_url}/live-asterisk-calls")
+
+    async def reconcile_calls(self, call_ids):
+        return await self.post("reconcile calls", f"{self.voice_url}/reconcile-calls", {"call_ids": call_ids})
 
     async def revoke_identification(self, call_id):
         return await self.post("revoke identification", f"{self.call_url(call_id)}/revoke-identification")
