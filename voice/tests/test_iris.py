@@ -9,9 +9,9 @@ from hashlib import sha256
 from pathlib import Path
 from contextlib import closing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call as awaited_call, patch
 
-from aiohttp import WSMsgType
+from aiohttp import ClientConnectionResetError, WSMsgType
 from aiohttp.test_utils import make_mocked_request
 
 from call_context import HANDOFF_QUESTION, TOOLS, CallContext
@@ -233,6 +233,45 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(call.use_handoff_clips)
         call.wait_for_session.assert_awaited_with(greeting['instructions'])
 
+    async def test_recovered_session_reloads_studio_and_restores_conversation_after_ack(self):
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
+        call.context.greeting_name = 'Анна'
+        call.send_ws = AsyncMock()
+        studio_prompt = 'Отвечай коротко и спокойно.'
+        waiting_for_ack = asyncio.Event()
+        acknowledge = asyncio.Event()
+
+        async def wait_for_session(instructions=None):
+            if instructions is None:
+                return {'instructions': studio_prompt}
+            waiting_for_ack.set()
+            await acknowledge.wait()
+            return {'instructions': instructions}
+
+        call.wait_for_session = AsyncMock(side_effect=wait_for_session)
+        setup = asyncio.create_task(call.setup_session('found', recovering=True))
+        try:
+            await asyncio.wait_for(waiting_for_ack.wait(), timeout=1)
+            self.assertFalse(call.conversation_ready.is_set())
+            updates = [sent.args[0] for sent in call.send_ws.await_args_list]
+            self.assertEqual([update['type'] for update in updates], ['session.update', 'session.update'])
+            studio, conversation = [update['session'] for update in updates]
+            self.assertEqual(studio['prompt']['id'], settings.yc_prompt_id)
+            self.assertEqual(studio['prompt']['variables'], {'greeting_question': 'Анна, чем я могу вам помочь?'})
+            self.assertEqual(studio['tools'], TOOLS)
+            self.assertEqual(conversation, call.conversation_session)
+            self.assertEqual(conversation['tools'], TOOLS)
+            self.assertIn(studio_prompt, conversation['instructions'])
+            self.assertIn('Внутреннее состояние поиска карточки: found.', conversation['instructions'])
+            self.assertNotIn('Здравствуйте! Вы позвонили в SkyNet.', conversation['instructions'])
+            self.assertEqual(call.wait_for_session.await_args_list, [awaited_call(), awaited_call(conversation['instructions'])])
+            acknowledge.set()
+            await asyncio.wait_for(setup, timeout=1)
+            self.assertTrue(call.conversation_ready.is_set())
+        finally:
+            setup.cancel()
+            await asyncio.gather(setup, return_exceptions=True)
+
     async def test_greeting_restores_conversation_before_forwarding_queued_caller_audio(self):
         call = Call(SimpleNamespace(backend=None, core=None, rest=AsyncMock()), 'fixture', None)
         call.bridge_id = 'bridge'
@@ -293,6 +332,124 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await call.on_speech({'item_id': 'user'})
         self.assertEqual(len(call.outbuf), 0)
         self.assertEqual(call.send_ws.await_args_list[-1].args[0], {'type': 'conversation.item.truncate', 'item_id': 'valid', 'content_index': 0, 'audio_end_ms': 20})
+
+    async def test_yandex_socket_reset_preserves_call_and_resumes_audio(self):
+        class Socket:
+            def __init__(self):
+                self.closed = False
+                self.close_code = None
+                self.error = None
+                self.events = asyncio.Queue()
+                self.send_json = AsyncMock()
+                self.close = AsyncMock(side_effect=self.mark_closed)
+
+            async def mark_closed(self):
+                self.closed = True
+
+            def exception(self):
+                return self.error
+
+            async def __aiter__(self):
+                while (event := await self.events.get()) is not None:
+                    yield SimpleNamespace(type=WSMsgType.TEXT, data=json.dumps(event))
+
+        for direction in ('read', 'write'):
+            with self.subTest(direction=direction):
+                ari = SimpleNamespace(backend=None, core=None, rest=AsyncMock())
+                call = Call(ari, 'fixture', '+70000000042')
+                call.bridge_id = 'asterisk-bridge'
+                call.media_attached = True
+                call.proto = SimpleNamespace(queue=asyncio.Queue())
+                call.conversation_ready.set()
+                context = call.context
+                context.saved = {'ticket_id': 'saved'}
+                sender = call.sender
+                original, replacement = Socket(), Socket()
+                call.ws = original
+                audio_resumed = asyncio.Event()
+                received_response = asyncio.Event()
+
+                async def connect():
+                    call.ws = replacement
+                    return replacement
+
+                async def setup(caller_context, *, recovering=False):
+                    self.assertEqual(caller_context, 'found')
+                    self.assertTrue(recovering)
+                    call.conversation_ready.set()
+
+                async def send(event):
+                    if event['type'] == 'response.create':
+                        received_response.set()
+                    elif event['type'] == 'input_audio_buffer.append':
+                        audio_resumed.set()
+
+                call.connect_yandex = AsyncMock(side_effect=connect)
+                call.setup_session = AsyncMock(side_effect=setup)
+                replacement.send_json.side_effect = send
+                call.active_response_id = 'stale-response'
+                call.outbuf.extend(call.silence)
+                call.context.prompt_epoch = call.epoch
+
+                async def mark_old_prompt():
+                    await asyncio.Future()
+
+                old_prompt = asyncio.create_task(mark_old_prompt())
+                call.prompt_task = old_prompt
+                if direction == 'read':
+                    original.close_code = 1006
+                    original.error = ClientConnectionResetError('injected read reset')
+                    original.events.put_nowait(None)
+                else:
+                    original.send_json.side_effect = ClientConnectionResetError('injected write reset')
+                    call.proto.queue.put_nowait(RtpSender().packet(call.silence))
+
+                task = asyncio.create_task(call.run_yandex('found'))
+                try:
+                    async with asyncio.timeout(5):
+                        await received_response.wait()
+                        call.proto.queue.put_nowait(RtpSender().packet(call.silence))
+                        await audio_resumed.wait()
+                    call.connect_yandex.assert_awaited_once()
+                    call.setup_session.assert_awaited_once_with('found', recovering=True)
+                    self.assertTrue(original.closed)
+                    self.assertIs(call.sender, sender)
+                    self.assertIs(call.context, context)
+                    self.assertEqual(call.context.saved, {'ticket_id': 'saved'})
+                    self.assertEqual(call.bridge_id, 'asterisk-bridge')
+                    self.assertTrue(call.media_attached)
+                    self.assertFalse(call.stopping.is_set())
+                    self.assertTrue(old_prompt.cancelled())
+                    self.assertIsNone(call.context.prompt_epoch)
+                    ari.rest.assert_not_awaited()
+                finally:
+                    task.cancel()
+                    old_prompt.cancel()
+                    await asyncio.gather(task, old_prompt, return_exceptions=True)
+
+    async def test_yandex_closure_after_operator_transfer_does_not_reconnect(self):
+        call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
+        finished_uplink = asyncio.Event()
+
+        async def uplink():
+            try:
+                await asyncio.Future()
+            finally:
+                finished_uplink.set()
+
+        async def downlink():
+            await asyncio.sleep(0)
+            call.transferred = True
+
+        call.ws = SimpleNamespace(closed=True, close=AsyncMock(), exception=lambda: None)
+        call.to_yandex = uplink
+        call.from_yandex = downlink
+        call.connect_yandex = AsyncMock()
+
+        await asyncio.wait_for(call.run_yandex('unknown'), timeout=1)
+
+        self.assertTrue(finished_uplink.is_set())
+        call.connect_yandex.assert_not_awaited()
 
     async def test_excess_audio_does_not_end_call_or_mark_summary_as_played(self):
         call = Call(SimpleNamespace(backend=None, core=None), 'fixture', None)
