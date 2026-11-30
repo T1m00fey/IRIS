@@ -124,8 +124,8 @@ class Call:
         self.epoch = 0
         self.current_epoch = None
         self.active_response_id = None
+        self.interrupted_response_ids = deque(maxlen=16)
         self.user_item_id = None
-        self.user_turn_committed = False
         self.tracked_item = None
         self.audio_response_id = None
         self.audio_clipped = False
@@ -481,7 +481,7 @@ class Call:
             self.transcript.cancel()
         self.transcript = None
         self.user_item_id = self.active_response_id = self.current_epoch = None
-        self.user_turn_committed = False
+        self.interrupted_response_ids.clear()
         self.spoken_instruction_id = None
         self.audio_response_id = self.tracked_item = None
         self.audio_clipped = False
@@ -567,14 +567,11 @@ class Call:
             kind = event.get("type")
             if kind == "input_audio_buffer.speech_started":
                 await self.on_speech(event)
-            elif kind == "input_audio_buffer.committed":
-                if self.user_item_id and event.get("item_id") == self.user_item_id:
-                    self.user_turn_committed = True
             elif kind == "response.created":
                 response_id = event["response"]["id"]
-                if response_id == self.active_response_id:
+                if response_id == self.active_response_id or response_id in self.interrupted_response_ids:
                     continue
-                if self.active_response_id is not None or (self.user_item_id and not self.user_turn_committed):
+                if self.active_response_id is not None:
                     await self.send_ws({"type": "response.cancel", "response_id": response_id})
                     continue
                 self.active_response_id = response_id
@@ -635,7 +632,6 @@ class Call:
         self.epoch += 1
         self.tool_rounds = 0
         self.user_item_id = item_id
-        self.user_turn_committed = False
         if self.transcript and not self.transcript.done():
             self.transcript.cancel()
         self.transcript = asyncio.get_running_loop().create_future()
@@ -652,6 +648,7 @@ class Call:
         self.turn_consent_declined = False
         self.down_state = None
         if response_id:
+            self.interrupted_response_ids.append(response_id)
             await self.send_ws({"type": "response.cancel", "response_id": response_id})
         if self.tracked_item:
             item_id, content_index = self.tracked_item

@@ -107,16 +107,17 @@ class DialogueRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_late_commit_transcript_and_response_cannot_replace_current_turn(self):
         await self.process_events(
             {'type': 'input_audio_buffer.speech_started', 'item_id': 'previous'},
+            {'type': 'response.created', 'response': {'id': 'previous-response'}},
             {'type': 'input_audio_buffer.speech_started', 'item_id': 'current'},
             {'type': 'input_audio_buffer.committed', 'item_id': 'previous'},
             {'type': 'response.created', 'response': {'id': 'previous-response'}},
+            {'type': 'response.created', 'response': {'id': 'current-response'}},
             {'type': 'conversation.item.input_audio_transcription.completed',
              'item_id': 'previous', 'transcript': 'Соедините с оператором'},
-            {'type': 'input_audio_buffer.committed', 'item_id': 'current'},
             {'type': 'conversation.item.input_audio_transcription.completed',
              'item_id': 'current', 'transcript': 'Три человека'},
-            {'type': 'response.created', 'response': {'id': 'current-response'}},
             {'type': 'response.done', 'response': {'id': 'previous-response', 'status': 'completed'}},
+            {'type': 'input_audio_buffer.committed', 'item_id': 'current'},
         )
 
         self.assertEqual(self.call.user_item_id, 'current')
