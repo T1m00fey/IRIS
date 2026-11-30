@@ -19,6 +19,14 @@ def normalized_address(value):
     return ''
 
 
+def valid_offer(offer):
+    return (isinstance(offer, dict) and isinstance(offer.get('code'), str) and
+            offer.get('segment') in SEGMENTS and type(offer.get('speed_mbps')) is int and
+            offer['speed_mbps'] > 0 and 'monthly_rub' in offer and
+            (offer['monthly_rub'] is None or
+             (type(offer['monthly_rub']) is int and offer['monthly_rub'] >= 0)))
+
+
 class Catalog:
     def __init__(self, catalog_path=None, coverage_path=None):
         self.path = Path(catalog_path) if catalog_path else CATALOG_PATH
@@ -53,7 +61,11 @@ class Catalog:
             if not date.today() - timedelta(days=30) <= checked <= date.today():
                 return {'status': 'catalog_stale'}
             today = date.today().isoformat()
-            offers = [offer for offer in data['offers'] if offer.get('available_until', today) >= today]
+            offers = data['offers']
+            if not isinstance(offers, list) or not all(valid_offer(offer) for offer in offers):
+                return {'status': 'catalog_unavailable'}
+            offers = [offer for offer in offers
+                      if date.fromisoformat(offer.get('available_until', today)).isoformat() >= today]
         except (OSError, ValueError, KeyError, TypeError):
             return {'status': 'catalog_unavailable'}
         segment = args.get('segment')
@@ -73,18 +85,22 @@ class Catalog:
 def recommend(offers, args, availability):
     budget, users, devices = (args.get(key) for key in ('budget_rub', 'users', 'devices'))
     activities = args.get('activities')
-    if not (type(budget) is int and 1 <= budget <= 50000 and type(users) is int and 1 <= users <= 100 and
-            type(devices) is int and 1 <= devices <= 200 and isinstance(activities, list) and activities and
-            all(activity in ACTIVITIES for activity in activities)):
-        return {'status': 'needs_preferences'}
+    if availability == 'unknown' and not normalized_address(args.get('address')):
+        return {'status': 'address_required'}
+    invalid_fields = [key for key, value, maximum in (
+        ('budget_rub', budget, 50000), ('users', users, 100), ('devices', devices, 200),
+    ) if type(value) is not int or not 1 <= value <= maximum]
+    if not isinstance(activities, list) or not activities or any(activity not in ACTIVITIES for activity in activities):
+        invalid_fields.append('activities')
+    if invalid_fields:
+        return {'status': 'needs_preferences', 'fields': invalid_fields}
     speed = max(100, users * (35 if '4k' in activities else 15), devices * 8)
     if 'gaming' in activities and users > 2:
         speed = max(speed, 150)
-    if availability == 'unknown' and not normalized_address(args.get('address')):
-        return {'status': 'address_required'}
-    fits = [offer for offer in offers if offer.get('monthly_rub') is not None and offer['monthly_rub'] <= budget]
-    ranked = sorted(fits, key=lambda offer: (offer['speed_mbps'] < speed, offer['monthly_rub'], -offer['speed_mbps']))
-    if not ranked or ranked[0]['speed_mbps'] < speed:
+    fits = [offer for offer in offers if offer['monthly_rub'] is not None and offer['monthly_rub'] <= budget
+            and offer['speed_mbps'] >= speed]
+    ranked = sorted(fits, key=lambda offer: (offer['monthly_rub'], -offer['speed_mbps']))
+    if not ranked:
         return {'status': 'no_match', 'availability': availability, 'estimated_speed_mbps': speed,
                 'alternatives': sorted(offers, key=lambda offer: (offer['monthly_rub'] is None, offer['monthly_rub'] or 0))[:2]}
     return {'status': 'recommended' if availability == 'available' else 'conditional', 'availability': availability,

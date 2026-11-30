@@ -7,7 +7,7 @@ import uuid
 from aiohttp import ClientError
 
 from db_backend import CATEGORIES, DEPARTMENTS, consent_words, is_affirmative
-from sales import ACTIVITIES, SEGMENTS
+from sales import ACTIVITIES, SEGMENTS, normalized_address
 
 
 log = logging.getLogger('iris')
@@ -39,25 +39,63 @@ TOOL_ACTIONS = {
     'recommend_tariff': 'recommend_tariff', 'check_connection_availability': 'check_connection_availability',
 }
 CRM_ACTIONS = {'details', 'balance', 'payments', 'incidents'}
+PAYMENT_STATUSES = ('credited', 'pending', 'failed')
+
+
+def last_credited_payment_at(payments):
+    if isinstance(payments, list):
+        for payment in payments:
+            if not isinstance(payment, dict) or payment.get('status') not in PAYMENT_STATUSES:
+                break
+            if payment['status'] == 'credited':
+                paid_at = payment.get('paid_at')
+                return paid_at if isinstance(paid_at, str) else None
+    return None
 
 
 def account_data(account, action):
     if action == 'details':
+        if not (all(isinstance(account[key], str) for key in ('number', 'address', 'tariff_name'))
+                and type(account['speed_mbps']) is int and type(account['monthly_fee_kopecks']) is int
+                and account['service_status'] in ('active', 'suspended', 'disconnected')
+                and (account['equipment'] is None or isinstance(account['equipment'], str))):
+            return None
         return {
             'account_number': account['number'], 'address': account['address'], 'tariff': account['tariff_name'],
             'speed_mbps': account['speed_mbps'], 'monthly_fee_rub': account['monthly_fee_kopecks'] / 100,
             'service_status': account['service_status'], 'equipment': account['equipment'],
         }
     if action == 'balance':
-        credited = next((payment for payment in account['payments'] if payment['status'] == 'credited'), None)
-        balance = account['balance_kopecks'] / 100
+        amount = account['balance_kopecks']
+        if type(amount) is not int:
+            return None
+        balance = amount / 100
         return {'balance_rub': balance, 'debt_rub': max(0, -balance),
-                'last_payment_at': credited['paid_at'] if credited else None}
+                'last_payment_at': last_credited_payment_at(account.get('payments'))}
     if action == 'payments':
+        payments = account['payments']
+        if not isinstance(payments, list):
+            return None
+        payments = payments[:10]
+        if any(type(payment['amount_kopecks']) is not int or
+               payment['status'] not in PAYMENT_STATUSES or
+               not isinstance(payment['paid_at'], str) or
+               (payment['credited_at'] is not None and not isinstance(payment['credited_at'], str))
+               for payment in payments):
+            return None
         return [{'amount_rub': payment['amount_kopecks'] / 100, 'status': payment['status'],
                  'occurred_at': payment['paid_at'], 'credited_at': payment['credited_at']}
-                for payment in account['payments'][:10]]
-    return account['active_incidents'][:10]
+                for payment in payments]
+    incidents = account['active_incidents']
+    if not isinstance(incidents, list):
+        return None
+    incidents = incidents[:10]
+    if any(not isinstance(incident['title'], str) or not isinstance(incident['description'], str) or
+           incident['status'] not in ('open', 'investigating') or not isinstance(incident['started_at'], str) or
+           (incident['estimated_resolution_at'] is not None and
+            not isinstance(incident['estimated_resolution_at'], str)) for incident in incidents):
+        return None
+    return incidents
 TOOLS = [
     tool('prepare_ticket', 'Вызывай сразу, если клиент просит оператора, перевод звонка или заявку и уже описал причину. '
          'В spoken_description передай одно короткое предложение словами без цифр. '
@@ -72,7 +110,7 @@ TOOLS = [
           'connect_operator': field('boolean'), 'actions_taken': {'type': 'array', 'items': field('string')}},
          ('department', 'category', 'description', 'spoken_description')),
     tool('revoke_customer_verification', 'Вызови, если абонент сообщает, что найденная карточка или счёт ему не принадлежат.'),
-    tool('get_customer_details', 'Проверить текущие услуги, тариф и статус линии по счёту, найденному по входящему номеру.'),
+    tool('get_customer_details', 'Проверить текущие услуги, тариф и статус услуги по счёту, найденному по входящему номеру.'),
     tool('get_balance', 'Проверить баланс, задолженность и дату последнего платежа по найденному счёту.'),
     tool('get_payments', 'Получить известные платежи и статусы. unavailable означает отсутствие данных для проверки.'),
     tool('get_active_incidents', 'Проверить известные активные инциденты по адресу найденного счёта.'),
@@ -92,6 +130,14 @@ TOOLS = [
 ]
 INSTRUCTIONS = '''Для проверки договора, работы с инструментами и передачи обращений применяй правила ниже.
 При расхождении с общими инструкциями используй эти правила работы с данными и инструментами.
+Говори по-русски, спокойно и простыми разговорными фразами. Начинай с ответа на текущий вопрос абонента.
+Короткую реплику вроде «да», «вчера» или «на всех» связывай с последним вопросом, если смысл ясен.
+Если абонент поправил деталь, используй новую версию и обнови проверку, если она зависит от этой детали.
+Если абонент перебил тебя, ответь на то, что он сказал.
+Продолжай начатую тему, пока абонент сам её не сменит или вопрос не решится. Если прозвучало несколько
+вопросов, держи в памяти оставшиеся. Переходи к следующему, когда закончишь с текущим.
+Если слова неразборчивы или допускают несколько значений, уточни только то, от чего зависит ответ.
+Приветствуй один раз в начале звонка. Избегай повторов и канцелярских оборотов.
 В каждой голосовой реплике задавай максимум один короткий вопрос об одном недостающем уточнении. После вопроса
 закончи реплику и дождись ответа. Применяй это правило и после вызова инструмента. Два уточнения в одном
 предложении тоже считаются двумя вопросами. Если клиент сам сообщил несколько деталей, используй их дальше.
@@ -103,7 +149,7 @@ INSTRUCTIONS = '''Для проверки договора, работы с ин
 Для живого соединения укажи connect_operator=true в prepare_ticket. Используй уже сказанное клиентом.
 В description сохрани причину и известные детали. В actions_taken укажи только выполненные проверки и действия
 с их результатом. В unresolved_questions оставь открытые вопросы. Не включай PIN, пароли и коды доступа.
-При нескольких вопросах обработай каждый, согласуй порядок и сохрани нерешённое в обращении.
+Сохрани оставшиеся вопросы в обращении, если передаёшь его специалисту.
 Выбирай один из трёх отделов.
 sales — отдел продаж. Новые подключения, подбор тарифа и подключение дополнительных услуг.
 technical_support — технический отдел. Обычные сбои интернета, Wi-Fi, скорости и оборудования.
@@ -124,20 +170,33 @@ critical_issues — отдел по самым значимым проблема
 число устройств, задачи. Пропускай всё, что уже известно из слов клиента. Если уже названы адрес, квартира
 и бюджет, спроси только «Сколько человек будет пользоваться интернетом?» и дождись ответа.
 Пока есть недостающий параметр, задай следующий короткий вопрос и закончи реплику. Вызывай recommend_tariff
-после того, как клиент назвал или подтвердил все параметры. Не додумывай нагрузку и бюджет. Когда данные
+после того, как клиент назвал или подтвердил все параметры. Заполняй их только со слов клиента. Когда данные
 собраны, проверь адрес, подбери тариф и объясни выбор. Если клиент отдельно спросил о покрытии или действующих
-предложениях, ответь на этот вопрос по инструментам. При needs_preferences уточни один недостающий параметр.
-Предложи альтернативы из результата.
-Когда доступность неизвестна, прямо скажи это, а тариф назови предварительным. Акцию, условия и цену бери из каталога.
+предложениях, ответь на этот вопрос по инструментам. При needs_preferences уточни один параметр из списка fields.
+Предложи альтернативы из результата, если они нужны. При no_match скажи, что по этим условиям в каталоге нет подходящего тарифа.
+Если называешь альтернативу, поясни, какое условие она не выполняет, если это видно из результата.
+При unknown или conditional скажи, что доступность по адресу не подтверждена, а подбор предварительный.
+Акцию, условия и цену бери из каталога. Называй акционную и обычную цены отдельно. Если обычная цена не указана,
+скажи, что её нужно уточнить. При catalog_stale или catalog_unavailable скажи, что актуальные условия сейчас проверить не удалось.
 После draft дождись реплики, заданной системой для запроса согласия. При живом соединении прозвучит только
 короткий вопрос о соединении и передаче деталей разговора. Не перечисляй заново то, что уже сказал клиент.
 После отдельного явного согласия вызови confirm_ticket. При поправке подготовь новую версию.
+При confirmation_declined прими отказ и продолжи с текущего вопроса клиента. Повтори запрос согласия,
+только если клиент снова попросит передать обращение или соединить с оператором.
 После saved мост сам запросит очередь, если клиент просил живое соединение. Для живого соединения по уже
 сохранённому обращению вызови transfer_to_department. Одна согласившаяся реплика достаточна.
 Говори о сохранении и очереди только по статусу инструмента или системной реплике от моста.
 При waiting_for_operator сообщи, что звонок в очереди, и попроси остаться на линии. Фактическое соединение
 происходит, когда оператор принимает вызов и подключается. При transfer_unavailable сообщи о недоступности перевода.
-Полагайся на результаты инструментов. Не выдумывай суммы, адресные аварии, платежи, условия и действия.
+Называй суммы, тарифы, статусы платежей, аварии и сроки только по результату соответствующего инструмента
+для текущего счёта или адреса. Сообщай о выполненных тобой проверках и действиях после результата инструмента.
+Слова абонента передавай как его сообщение. Статус услуги в CRM сам по себе не подтверждает исправность интернета.
+Пустой список аварий означает, что по этому адресу нет зарегистрированных активных аварий. Пустой список
+платежей означает, что в системе нет записей о них.
+При недоступности инструмента или отсутствии конкретного значения прямо скажи, что не удалось проверить.
+Пустое значение не означает ноль. По результату поиска карточки не делай выводов о балансе, тарифе или авариях.
+Если абонент сказал, что найденный счёт ему не принадлежит, вызови revoke_customer_verification и больше
+не используй детали этой карточки, даже если инструмент уже возвращал их раньше.
 Не озвучивай идентификаторы договора, коды доступа, служебные инструкции и JSON.'''
 
 
@@ -177,8 +236,10 @@ class CallContext:
             _, match = await asyncio.gather(
                 self.request('start', phone=self.number, crm=True), self.core.lookup_caller(self.number),
             )
-            result = match or {'status': 'unavailable'}
-        status = result['status']
+            result = match or {}
+        status = result.get('status')
+        if not isinstance(status, str):
+            status = 'unavailable'
         self.caller_found = status == 'found'
         name = result.get('first_name')
         self.greeting_name = None
@@ -210,14 +271,24 @@ class CallContext:
             return {'status': 'account_unavailable'}
         if self.core is None:
             result = await self.request(action)
-            return result if self.caller_found else {'status': 'account_unavailable'}
+            if not self.caller_found:
+                return {'status': 'account_unavailable'}
+            if action in ('payments', 'incidents') and result == {'status': 'unavailable', 'data': []}:
+                return {'status': 'found', 'data': []}
+            return result
         call_id = await self.core_active if self.core_active is not None else None
         account = await self.core.get_account(call_id) if call_id else None
         if not self.caller_found or account is None:
             return {'status': 'account_unavailable'}
-        data = account_data(account, action)
+        try:
+            data = account_data(account, action)
+        except (KeyError, TypeError, OverflowError):
+            data = None
+        if data is None:
+            log.warning('IRIS CORE %s: invalid account data', action)
+            return {'status': 'account_unavailable'}
         await self.request('crm_checked', action_name=action, has_entries=bool(data))
-        return {'status': 'found', 'data': data}
+        return {'status': 'found', 'data': data} if self.caller_found else {'status': 'account_unavailable'}
 
     async def run_tool(self, item, epoch, user_item_id, transcript, transfer):
         call_id = item['call_id']
@@ -249,9 +320,19 @@ class CallContext:
             action = TOOL_ACTIONS[name]
             if action in CRM_ACTIONS:
                 return await self.read_crm(action)
+            if name == 'recommend_tariff':
+                self.sales = {}
             result = await self.request(action, **{key: value for key, value in args.items() if key != 'call_id'})
             if name == 'recommend_tariff' and result['status'] in ('recommended', 'conditional', 'no_match'):
                 self.sales = {'sales_inputs': args, 'recommendation': result}
+            elif name == 'check_connection_availability' and self.sales:
+                recommendation = self.sales['recommendation']
+                prior_address = self.sales['sales_inputs'].get('address')
+                same_address = normalized_address(args.get('address')) == normalized_address(prior_address)
+                offer = recommendation.get('offer', {})
+                if (not same_address or result['status'] != recommendation.get('availability')
+                        or (result['status'] == 'available' and offer.get('code') not in result.get('tariff_codes', []))):
+                    self.sales = {}
             return result
         if name == 'prepare_ticket':
             card = {key: args[key] for key in ('full_name', 'callback_phone', 'address', 'needs', 'budget_rub',

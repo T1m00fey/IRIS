@@ -206,6 +206,40 @@ class SalesTests(unittest.TestCase):
             self.assertEqual(Catalog(catalog_path).query('recommend_tariff', args)['status'], 'conditional')
             self.assertEqual(Catalog(catalog_path).query('recommend_tariff', {**args, 'budget_rub': 600})['status'], 'no_match')
 
+    def test_catalog_reports_missing_preferences_and_invalid_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'catalog.json'
+            catalog = Catalog(path)
+            data = {'verified_on': date.today().isoformat(), 'offers': []}
+            path.write_text(json.dumps(data))
+            args = {'address': 'Санкт-Петербург, Тестовая 10', 'segment': 'apartment',
+                    'budget_rub': 900, 'users': True, 'activities': ['work']}
+            self.assertEqual(catalog.query('recommend_tariff', args),
+                             {'status': 'needs_preferences', 'fields': ['users', 'devices']})
+            data['offers'] = [{'code': 'invalid', 'segment': 'apartment', 'speed_mbps': 100, 'monthly_rub': '800'}]
+            path.write_text(json.dumps(data))
+            self.assertEqual(catalog.query('get_tariffs', {}), {'status': 'catalog_unavailable'})
+
+
+class SalesContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sales_card_drops_a_recommendation_superseded_by_new_inputs_or_coverage(self):
+        address = 'Санкт-Петербург, Тестовая 10'
+        recommendation = {'status': 'recommended', 'availability': 'available', 'offer': {'code': 'standard'}}
+        for tool, args, outcome in (
+            ('recommend_tariff', {'address': address}, {'status': 'needs_preferences', 'fields': ['users']}),
+            ('check_connection_availability', {'address': address}, {'status': 'available', 'tariff_codes': ['other']}),
+            ('check_connection_availability', {'address': 'Санкт-Петербург, Тестовая 12'},
+             {'status': 'available', 'tariff_codes': ['standard']}),
+        ):
+            with self.subTest(tool=tool, args=args):
+                context = CallContext(None, None)
+                context.request = AsyncMock(side_effect=[recommendation, outcome, {'status': 'invalid_draft'}])
+                await context.handle_tool('recommend_tariff', {'address': address}, 1, 'first', '', None)
+                self.assertEqual(context.sales['recommendation'], recommendation)
+                await context.handle_tool(tool, args, 2, 'second', '', None)
+                await context.handle_tool('prepare_ticket', {'department': 'sales'}, 2, 'second', '', None)
+                self.assertNotIn('recommendation', context.request.await_args.kwargs['card'])
+
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_session_preserves_studio_prompt_and_adds_call_rules(self):
