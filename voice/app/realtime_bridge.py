@@ -56,11 +56,17 @@ TRANSFER_MESSAGES = {
     "transfer_unavailable": "Обращение сохранено. Сейчас соединить со специалистом не удалось.",
     "save_unavailable": "Сейчас не удалось сохранить обращение и соединить с оператором.",
 }
+OPERATOR_DESTINATION = (
+    r"(?:(?:жив\w*|настоящ\w*|реальн\w*) )?(?:оператор\w*|специалист\w*|человек\w*|"
+    r"техподдерж\w*|техническ\w* поддерж\w*|отдел\w* продаж)"
+)
 OPERATOR_REQUEST = re.compile(
-    r"\b(?:(?:соедин(?:ите|и)|переключ(?:ите|и)|перевед(?:ите|и)|позов(?:ите|и))"
-    r" (?:меня )?(?:с |на |в )?(?:(?:живым|живого) )?(?:оператор\w*|специалист\w*|человек\w*|"
-    r"техподдерж\w*|техническ\w* поддерж\w*|отдел продаж)|(?:хочу (?:поговорить|связаться) с|"
-    r"позовите|нужен) (?:живым? |живого )?(?:оператор\w*|специалист\w*|человек\w*))\b"
+    r"\b(?:(?:соедин(?:ите|и|ить|ишь)|переключ(?:ите|и|ить|ишь)|перевед(?:ите|и|ешь)|"
+    r"перевести|переда(?:йте|й|ть)|позов(?:ите|и)|позвать|подключ(?:ите|и|ить))"
+    r" (?:(?:меня|нас|пожалуйста) ){0,2}(?:со? |на |в |к )?"
+    r"|(?:хочу|можно|мне бы) (?:поговорить|связаться|пообщаться) со? "
+    r"|(?:нужен|нужна|позови|дайте|пригласите|можно(?: в| к)?|перевод на) )"
+    + OPERATOR_DESTINATION + r"\b"
 )
 CANCEL_REQUEST = re.compile(
     r"\b(?:не|нельзя) (?:надо |нужно |хочу )?(?:соедин\w*|переключ\w*|перевод\w*|"
@@ -68,10 +74,24 @@ CANCEL_REQUEST = re.compile(
 )
 CONSENT_DECLINE = re.compile(r"(?:нет(?: спасибо| не надо| не нужно)?|не надо|не нужно|не согласен|не согласна)")
 HANDOFF_CLAIM = re.compile(
-    r"\b(?:передал[аи]?|перевел[аи]?|соединил[аи]?|переключил[аи]?|направил[аи]?|отправил[аи]?)\b.{0,100}"
-    r"\b(?:оператор\w*|специалист\w*|техподдерж\w*|отдел\w*|очеред\w*)\b"
+    r"\b(?:передал[аи]?|перевел[аи]?|соединил[аи]?|переключил[аи]?|направил[аи]?|отправил[аи]?|"
+    r"переведен[аы]?|соединен[аы]?)\b.{0,100}\b(?:оператор\w*|специалист\w*|техподдерж\w*|отдел\w*|очеред\w*)\b"
     r"|\b(?:оператор\w*|специалист\w*) (?:уже )?(?:получил[аи]?|подключил[аи]?ся)\b"
+    r"|\b(?:вы (?:уже )?в очереди|звонок (?:уже )?в очереди|оставайтесь на линии)\b"
 )
+SHORT_HANDOFF_CLAIM = re.compile(r"(?:(?:да|хорошо|готово|я|уже) )*(?:перевел[аи]?|соединил[аи]?|передал[аи]?)(?: (?:вас|уже))?")
+HANDOFF_STATUS_REQUEST = re.compile(
+    r"\b(?:перевел[аи]?|соединил[аи]?|отправил[аи]?|передал[аи]?|сохранил[аи]?|переведен[аы]?|"
+    r"отправлен[аы]?|сохранен[аы]?)\b"
+)
+HANDOFF_STATUS_SUBJECT = re.compile(r"\b(?:оператор\w*|отдел\w*|специалист\w*|заявк\w*|обращени\w*)\b")
+HANDOFF_OFFER = re.compile(
+    r"\b(?:могу(?: ли я)? |хотите(?: чтобы я)? |мне |можно )?"
+    r"(?:соединить|переключить|перевести) (?:вас )?(?:со? |на |к )?" + OPERATOR_DESTINATION + r"\b"
+)
+TICKET_OFFER = re.compile(r"\b(?:могу|хотите(?: чтобы я)?|давайте) (?:подготовить|оформить|создать) (?:обращение|заявку)\b")
+ISSUE = re.compile(r"\b(?:интернет\w*|вай фай|wi fi|роутер\w*|жалоб\w*|подключени\w*|тариф\w*|"
+                   r"оплат\w*|платеж\w*|баланс\w*|задолженност\w*)\b")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -79,6 +99,16 @@ logging.basicConfig(
 )
 
 log = logging.getLogger("iris")
+
+
+def requests_operator(words):
+    return not CANCEL_REQUEST.search(words) and bool(
+        OPERATOR_REQUEST.search(words) or re.fullmatch(r"(?:живой )?оператор(?:а|у)?(?: пожалуйста)?", words)
+    )
+
+
+def asks_handoff_status(words):
+    return bool(HANDOFF_STATUS_REQUEST.search(words) and HANDOFF_STATUS_SUBJECT.search(words))
 
 
 @lru_cache(maxsize=5)
@@ -124,6 +154,7 @@ class Call:
         self.epoch = 0
         self.current_epoch = None
         self.active_response_id = None
+        self.deferred_response_id = None
         self.interrupted_response_ids = deque(maxlen=16)
         self.user_item_id = None
         self.tracked_item = None
@@ -162,6 +193,8 @@ class Call:
         self.browser_operator = None
         self.connect_operator = False
         self.turn_operator_request = False
+        self.turn_ticket_offer_accepted = False
+        self.turn_handoff_status_request = False
         self.turn_consent_declined = False
         self.last_issue = ""
         self.use_handoff_clips = False
@@ -481,6 +514,7 @@ class Call:
             self.transcript.cancel()
         self.transcript = None
         self.user_item_id = self.active_response_id = self.current_epoch = None
+        self.deferred_response_id = None
         self.interrupted_response_ids.clear()
         self.spoken_instruction_id = None
         self.audio_response_id = self.tracked_item = None
@@ -489,6 +523,8 @@ class Call:
         self.played_bytes = self.tool_rounds = 0
         self.output_transcript = ""
         self.turn_operator_request = False
+        self.turn_ticket_offer_accepted = False
+        self.turn_handoff_status_request = False
         self.turn_consent_declined = False
         self.outbuf.clear()
         self.pending_spoken = self.pending_prompt = None
@@ -595,25 +631,35 @@ class Call:
             elif kind == "response.done":
                 if event["response"].get("id") == self.active_response_id:
                     await self.clear_spoken_instruction()
-                self.on_response_done(event["response"])
+                    if self.transcript is not None and not self.transcript.done():
+                        self.deferred_response_id = self.active_response_id
+                        self.track(self.finish_response_after_transcript(event["response"], self.transcript), response=True)
+                    else:
+                        self.on_response_done(event["response"])
             elif kind in ("conversation.item.input_audio_transcription.completed",
                           "conversation.item.input_audio_transcription.failed"):
                 if self.transcript and not self.transcript.done() and event.get("item_id") == self.user_item_id:
                     text = event.get("transcript") or ""
                     words = consent_words(text)
                     cancelled = bool(CANCEL_REQUEST.search(words))
-                    prompt_marking = self.prompt_task is not None and not self.prompt_task.done()
-                    consent_reply = self.context.prompt_epoch == self.epoch - 1 or prompt_marking
+                    consent_reply = self.consent_prompt_matches(self.epoch)
                     self.turn_consent_declined = cancelled or (consent_reply and bool(CONSENT_DECLINE.fullmatch(words)))
-                    self.turn_operator_request = bool(OPERATOR_REQUEST.search(words)) and not self.turn_consent_declined
+                    unprompted_agreement = is_affirmative(text) and not consent_reply and self.context.version is None
+                    if unprompted_agreement:
+                        if self.recent_dialog:
+                            speaker, utterance = self.recent_dialog[-1]
+                            if speaker == "assistant":
+                                offer = consent_words(utterance)
+                                self.turn_operator_request = bool(HANDOFF_OFFER.search(offer))
+                                self.turn_ticket_offer_accepted = bool(TICKET_OFFER.search(offer))
+                    self.turn_operator_request |= requests_operator(words) and not self.turn_consent_declined
+                    self.turn_handoff_status_request = not self.turn_operator_request and asks_handoff_status(words)
                     if self.turn_operator_request:
                         self.connect_operator = True
                     elif self.turn_consent_declined:
                         self.connect_operator = False
                         self.context.prompt_epoch = None
-                    if not self.turn_operator_request and re.search(
-                        r"\b(?:интернет\w*|вай фай|wi fi|роутер\w*|жалоб\w*|подключени\w*|тариф\w*)\b", words,
-                    ):
+                    if not self.turn_operator_request and ISSUE.search(words):
                         self.last_issue = text
                     self.transcript.set_result(text)
                     if text:
@@ -636,6 +682,7 @@ class Call:
             self.transcript.cancel()
         self.transcript = asyncio.get_running_loop().create_future()
         response_id, self.active_response_id = self.active_response_id, None
+        self.deferred_response_id = None
         self.current_epoch = None
         self.outbuf.clear()
         self.pending_prompt = None
@@ -645,6 +692,8 @@ class Call:
         self.awaiting_handoff_message = None
         self.handoff_response = None
         self.turn_operator_request = False
+        self.turn_ticket_offer_accepted = False
+        self.turn_handoff_status_request = False
         self.turn_consent_declined = False
         self.down_state = None
         if response_id:
@@ -682,6 +731,19 @@ class Call:
         if len(audio) > remaining:
             self.audio_clipped = True
             log.warning("IRIS RESPONSE AUDIO CLIPPED")
+
+    async def finish_response_after_transcript(self, response, transcription):
+        try:
+            await asyncio.wait_for(asyncio.shield(transcription), timeout=3)
+        except TimeoutError:
+            pass
+        except asyncio.CancelledError:
+            if transcription.cancelled():
+                return
+            raise
+        if self.deferred_response_id == response.get("id"):
+            self.deferred_response_id = None
+            self.on_response_done(response)
 
     def on_response_done(self, response):
         response_id = response.get("id")
@@ -726,10 +788,22 @@ class Call:
                 self.handoff_message_retried = True
                 self.track(self.repeat_handoff_message(self.epoch, handoff_message), response=True)
                 return
-        elif held_audio and not is_summary and not handoff_message and HANDOFF_CLAIM.search(consent_words(text)):
-            self.outbuf.clear()
-            has_complete_audio = False
-            log.info("IRIS blocked an unconfirmed handoff statement")
+        elif not is_summary and not handoff_message:
+            words = consent_words(text)
+            transcript = self.transcript
+            handoff_consent = (self.connect_operator and self.consent_prompt_matches(self.epoch)
+                               and transcript is not None and transcript.done() and not transcript.cancelled()
+                               and is_affirmative(transcript.result()))
+            handoff_turn = (self.turn_operator_request or self.turn_ticket_offer_accepted
+                            or self.turn_handoff_status_request or handoff_consent)
+            handoff_claim = (HANDOFF_CLAIM.search(words) or SHORT_HANDOFF_CLAIM.fullmatch(words)
+                             or (not self.context.saved and re.search(r"\b(?:обращение|заявка) (?:уже )?сохранен[ао]\b", words)))
+            if handoff_turn or (handoff_claim and self.played_bytes == 0):
+                if response_id == self.audio_response_id:
+                    self.outbuf.clear()
+                has_complete_audio = False
+                if handoff_claim:
+                    log.info("IRIS blocked an unconfirmed handoff statement")
         if has_complete_audio and (not is_summary or self.pending_prompt is not None):
             self.pending_spoken = (self.epoch, text)
         if items:
@@ -763,7 +837,10 @@ class Call:
         if epoch != self.epoch or self.closed or self.stopping.is_set() or not item_id or not text:
             return
         words = consent_words(text)
-        transfer = OPERATOR_REQUEST.search(words) and not CANCEL_REQUEST.search(words)
+        transfer = self.turn_operator_request or requests_operator(words)
+        if not transfer and asks_handoff_status(words):
+            await self.announce_handoff_status(epoch)
+            return
         if transfer:
             self.connect_operator = True
         if self.context.saved:
@@ -771,9 +848,7 @@ class Call:
                 await self.announce_transfer(epoch, await self.transfer(self.context.saved))
             return
         if self.context.version is not None:
-            prompt_played = self.context.prompt_epoch == epoch - 1
-            prompt_marking = self.prompt_task is not None and not self.prompt_task.done()
-            if is_affirmative(text) and (prompt_played or prompt_marking):
+            if is_affirmative(text) and self.consent_prompt_matches(epoch):
                 item = {"name": "confirm_ticket", "call_id": f"consent:{item_id}"}
                 result = await self.confirm_ticket(item, epoch, item_id, text)
                 if result["status"] != "confirmation_required":
@@ -781,17 +856,22 @@ class Call:
             elif transfer:
                 await self.voice_ticket_summary(epoch)
             return
-        ticket = re.search(r"\b(?:оформите|создайте|зарегистрируйте|оставьте) (?:мне )?(?:заявку|обращение)\b", words)
+        ticket = self.turn_ticket_offer_accepted or re.search(
+            r"\b(?:оформите|создайте|зарегистрируйте|оставьте) (?:мне )?(?:заявку|обращение)\b", words,
+        )
         if not (transfer or ticket) or CANCEL_REQUEST.search(words):
             return
-        description = self.last_issue if transfer and self.last_issue and len(words.split()) <= 9 else text
+        description = self.last_issue if self.last_issue and not ISSUE.search(words) else text
         words = consent_words(description + " " + text)
         if re.search(r"\b(?:жалоб\w*|претензи\w*|компенсаци\w*|повторное обращение)\b", words):
             department, category = "critical_issues", "complaint"
             summary = "Вы хотите, чтобы специалист разобрал ваше обращение."
-        elif re.search(r"\b(?:подключить интернет|новое подключение|подобрать тариф|отдел продаж)\b", words):
+        elif re.search(r"\b(?:подключить (?:домашний )?интернет|новое подключение|(?:подобрать|выбрать) тариф|отдел\w* продаж)\b", words):
             department, category = "sales", "connection_check"
             summary = "Вы хотите получить консультацию отдела продаж."
+        elif re.search(r"\b(?:оплат\w*|платеж\w*|баланс\w*|задолженност\w*)\b", words):
+            department, category = "technical_support", "billing"
+            summary = "Вам нужна помощь с оплатой или балансом."
         elif re.search(r"\b(?:интернет\w*|вай фай|wi fi|роутер\w*|техподдерж\w*|техническ\w* поддерж\w*)\b", words):
             department, category = "technical_support", "connection_check"
             summary = "Вам нужна помощь технической поддержки."
@@ -800,6 +880,11 @@ class Call:
         elif transfer:
             department, category = "technical_support", "connection_check"
             summary = "Абонент попросил соединить его с оператором."
+            if not self.last_issue and is_affirmative(text):
+                description = summary
+        elif self.turn_ticket_offer_accepted:
+            department, category = "technical_support", "other"
+            description = summary = "Абонент согласился оформить обращение."
         else:
             return
         description = description.strip()[:280].rstrip(" .,!?") + "."
@@ -812,6 +897,8 @@ class Call:
             self.pending_spoken = None
             log.info("IRIS DRAFT DEPARTMENT: %s", department)
             await self.voice_ticket_summary(epoch)
+        elif transfer:
+            await self.announce_transfer(epoch, {"status": "save_unavailable"})
 
     async def confirmed_result(self, result):
         if result["status"] == "saved":
@@ -831,6 +918,23 @@ class Call:
             self.handoff_message_retried = False
             await self.voice_transfer_message(TRANSFER_MESSAGES[status], epoch)
             await self.send_ws({"type": "response.create"})
+
+    async def announce_handoff_status(self, epoch):
+        if epoch != self.epoch or self.closed or self.transferred:
+            return
+        if self.core_queue_task is not None and not self.core_queue_task.done():
+            await self.announce_transfer(epoch, {"status": "waiting_for_operator"})
+            return
+        if self.context.saved:
+            message = "Обращение сохранено. Звонок пока не передан оператору."
+        else:
+            message = "Заявка пока не сохранена. Звонок остаётся у меня."
+        self.handoff_message_retried = False
+        await self.voice_transfer_message(message, epoch)
+        await self.send_ws({"type": "response.create"})
+
+    def consent_prompt_matches(self, epoch):
+        return self.context.prompt_epoch == epoch - 1 or (self.prompt_task is not None and not self.prompt_task.done())
 
     def play_handoff_clip(self, name, text, epoch):
         if not self.use_handoff_clips:
@@ -892,8 +996,7 @@ class Call:
         consent_result = None
         transcript = ""
         live_consent = (self.connect_operator and self.context.version is not None and not self.context.saved
-                        and (self.context.prompt_epoch == epoch - 1
-                             or (self.prompt_task is not None and not self.prompt_task.done())))
+                        and self.consent_prompt_matches(epoch))
         if transcription is not None and (live_consent or any(
                 item.get("name") in ("prepare_ticket", "confirm_ticket", "transfer_to_department") for item in items)):
             try:
@@ -913,14 +1016,17 @@ class Call:
             name = item.get("name")
             if epoch != self.epoch or self.closed:
                 return
-            if self.turn_consent_declined and name in ("confirm_ticket", "prepare_ticket", "transfer_to_department"):
+            if self.turn_handoff_status_request:
+                result = {"status": "handoff_status_requested"}
+            elif self.turn_consent_declined and name in ("confirm_ticket", "prepare_ticket", "transfer_to_department"):
                 result = {"status": "confirmation_declined"}
             elif consent_result is not None and name in ("confirm_ticket", "prepare_ticket", "transfer_to_department"):
                 result = handoff_result if name == "transfer_to_department" and handoff_result else consent_result
             elif name == "confirm_ticket":
                 result = await self.confirm_ticket(item, epoch, user_item_id, transcript)
-                if result["status"] != "confirmation_required" and handoff_result is None:
-                    handoff_result = await self.confirmed_result(result)
+                if result["status"] != "confirmation_required":
+                    if handoff_result is None:
+                        handoff_result = await self.confirmed_result(result)
             elif name == "transfer_to_department" and handoff_result and self.connect_operator:
                 result = handoff_result
             elif name == "transfer_to_department" and not self.context.saved and self.context.version is not None:
@@ -946,6 +1052,9 @@ class Call:
                 "output": json.dumps(result, ensure_ascii=False),
             }})
         if epoch == self.epoch:
+            if self.turn_handoff_status_request:
+                await self.announce_handoff_status(epoch)
+                return
             if self.tool_rounds >= 8:
                 log.warning("IRIS WAITING FOR NEW INPUT AFTER TOOL LIMIT")
                 return
@@ -954,6 +1063,8 @@ class Call:
                 return
             if summary:
                 await self.voice_ticket_summary(epoch)
+            elif (self.turn_operator_request or self.turn_ticket_offer_accepted) and transcription is not None:
+                await self.complete_ticket_turn(epoch, user_item_id, transcription)
             else:
                 await self.send_ws({"type": "response.create"})
 
@@ -1183,7 +1294,10 @@ class Call:
         return response_id is not None and (
             self.summary_response == (response_id, self.context.version)
             or (self.handoff_response and self.handoff_response[0] == response_id)
+            or self.deferred_response_id == response_id
             or self.turn_operator_request
+            or self.turn_ticket_offer_accepted
+            or self.turn_handoff_status_request
             or (self.connect_operator and self.context.version is not None and not self.context.saved)
             or (self.transcript is not None and not self.transcript.done())
         )
