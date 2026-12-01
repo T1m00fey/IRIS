@@ -1,0 +1,64 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['127.0.0.1:19706']
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['127.0.0.1:19705']
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ['127.0.0.1:19706']
+
+  - job_name: blackbox
+    static_configs:
+      - targets: ['127.0.0.1:19703']
+
+  - job_name: node
+    static_configs:
+      - targets: ['127.0.0.1:19704']
+        labels: {instance: iris-host}
+
+  - job_name: iris-core
+    static_configs:
+      - targets: ['127.0.0.1:19701']
+        labels: {instance: core}
+
+  - job_name: iris-contact-center
+    static_configs:
+      - targets: ['127.0.0.1:19702']
+        labels: {instance: contact-center}
+
+  - job_name: iris-voice
+    file_sd_configs:
+      - files: ['../local/voice-metrics.yml']
+
+  - job_name: iris-probe
+    metrics_path: /probe
+    params:
+      module: [http_ok]
+    static_configs:
+      - targets: ['http://127.0.0.1:19680/health']
+        labels: {service: core, instance: core-health}
+    file_sd_configs:
+      - files: ['../local/probes.yml']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [probe_module]
+        regex: (http_ok|tcp_connect|tls_connect)
+        target_label: __param_module
+      - action: labeldrop
+        regex: probe_module
+      - target_label: __address__
+        replacement: '127.0.0.1:19703'

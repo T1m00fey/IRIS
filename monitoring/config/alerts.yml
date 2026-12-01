@@ -1,0 +1,105 @@
+groups:
+  - name: iris-availability
+    rules:
+      - alert: IrisScrapeDown
+        expr: up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: 'IRIS monitoring target cannot be scraped'}
+      - alert: IrisProbeFailed
+        expr: probe_success{job="iris-probe"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: 'IRIS service or integration endpoint is unreachable'}
+      - alert: IrisContactCenterSnapshotFailed
+        expr: iris_cc_snapshot_up == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: 'Core SQLite monitoring snapshot failed'}
+      - alert: IrisAlertDeliveryFailed
+        expr: increase(prometheus_notifications_errors_total[5m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: 'Prometheus could not deliver alerts to Alertmanager'}
+      - alert: IrisWebhookDeliveryFailed
+        expr: increase(alertmanager_notifications_failed_total{integration="webhook"}[5m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: 'Alertmanager webhook delivery failed'}
+
+  - name: iris-resources
+    rules:
+      - alert: IrisHostCpuHigh
+        expr: 1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.85
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: 'Host CPU busy above 85%'}
+      - alert: IrisHostMemoryHigh
+        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes > 0.90
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: 'Host memory usage above 90%'}
+      - alert: IrisHostDiskLow
+        expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|devtmpfs|squashfs|overlay"} / node_filesystem_size_bytes < 0.15) and on (job, instance, device, mountpoint) (node_filesystem_readonly == 0)
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: 'Writable filesystem has below 15% free space'}
+
+  - name: iris-api
+    rules:
+      - alert: IrisApiHighLatency
+        expr: |
+          (histogram_quantile(0.95, sum by (instance, le) (rate(iris_http_request_duration_seconds_bucket{route!="/health"}[5m]))) > 0.75)
+          and on (instance) (sum by (instance) (increase(iris_http_requests_total{route!="/health"}[5m])) >= 20)
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: 'API p95 time to response headers exceeds 750 ms'}
+      - alert: IrisApiHighErrorRate
+        expr: |
+          (sum by (instance) (rate(iris_http_requests_total{route!="/health",status_class="5xx"}[5m]))
+          / sum by (instance) (rate(iris_http_requests_total{route!="/health"}[5m])) > 0.05)
+          and on (instance) (sum by (instance) (increase(iris_http_requests_total{route!="/health"}[5m])) >= 20)
+        for: 3m
+        labels: {severity: critical}
+        annotations: {summary: 'API 5xx rate is above 5%'}
+      - alert: IrisApiStreamErrors
+        expr: sum by (instance) (increase(iris_http_response_errors_total[5m])) >= 3
+        labels: {severity: warning}
+        annotations: {summary: 'Repeated API failures after response headers'}
+
+  - name: iris-contact-center
+    rules:
+      - alert: IrisQueueWaitHigh
+        expr: iris_cc_queue_oldest_wait_seconds > 120
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: 'Call has waited over 120 seconds for operator audio'}
+      - alert: IrisQueueDepthHigh
+        expr: sum by (instance, department) (iris_cc_queue_calls{state=~"waiting|offered|connecting"}) > 10
+        for: 3m
+        labels: {severity: warning}
+        annotations: {summary: 'Queue has over 10 calls awaiting an operator'}
+      - alert: IrisCallsNearCapacity
+        expr: sum by (instance) (iris_calls) >= 27
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: 'Concurrent calls are near the initial 30-line estimate'}
+
+  - name: iris-integrations
+    rules:
+      - alert: IrisIntegrationUnavailable
+        expr: iris_integration_up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: 'IRIS application integration reports unavailable'}
+      - alert: IrisIntegrationCheckStale
+        expr: time() - iris_integration_checked_timestamp_seconds > 120
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: 'IRIS application integration readiness is stale'}
+      - alert: IrisIntegrationHighFailureRate
+        expr: |
+          (sum by (instance, integration) (rate(iris_integration_operations_total{result=~"failed|timeout|unavailable"}[5m]))
+          / sum by (instance, integration) (rate(iris_integration_operations_total[5m])) > 0.10)
+          and on (instance, integration) (sum by (instance, integration) (increase(iris_integration_operations_total[5m])) >= 10)
+        for: 3m
+        labels: {severity: warning}
+        annotations: {summary: 'IRIS integration failure rate is above 10%'}

@@ -1,0 +1,2 @@
+- targets: ['127.0.0.1:19707']
+  labels: {instance: voice}
