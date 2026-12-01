@@ -1,0 +1,75 @@
+{
+  "currency": "RUB",
+  "monthly_calls": [0,1000,10000,50000],
+  "talk_seconds_per_call": {"value":180,"status":"assumption","source":"180 секунд соединения в среднем на звонок в сценарии."},
+  "rates": {
+    "realtime_input_audio": {"value":"0.0264","status":"official","source":"https://aistudio.yandex.ru/ru/docs/ai-studio/pricing","unit":"second","per_units":1},
+    "realtime_live_tts": {"value":"0.05","status":"official","source":"https://aistudio.yandex.ru/ru/docs/ai-studio/pricing","unit":"second","per_units":1},
+    "realtime_input_text": {"value":"0.30","status":"official","source":"https://aistudio.yandex.ru/ru/docs/ai-studio/pricing","unit":"token","per_units":1000},
+    "realtime_cached_text": {"value":"0.075","status":"official","source":"https://aistudio.yandex.ru/ru/docs/ai-studio/pricing","unit":"token","per_units":1000},
+    "realtime_tool_tokens": {"value":"0.075","status":"official","source":"https://aistudio.yandex.ru/ru/docs/ai-studio/pricing","unit":"token","per_units":1000},
+    "realtime_output_text": {"value":"0.50","status":"official","source":"https://aistudio.yandex.ru/ru/docs/ai-studio/pricing","unit":"token","per_units":1000},
+    "sip_trunk": {"value":0,"status":"official","source":"https://help.plusofon.ru/%D0%A3%D1%81%D0%BB%D1%83%D0%B3%D0%B8/SIP-%D1%82%D1%80%D0%B0%D0%BD%D0%BA","unit":"trunk-month","per_units":1},
+    "sip_city_number": {"value":290,"status":"assumption","source":"https://help.plusofon.ru/%D0%A3%D1%81%D0%BB%D1%83%D0%B3%D0%B8/SIP-%D1%82%D1%80%D0%B0%D0%BD%D0%BA Ориентир публичного прайса. Точная ставка зависит от номера.","unit":"number-month","per_units":1},
+    "sip_inbound": {"value":null,"status":"unknown","source":"Детализация входящих по номеру и тарифу IRIS.","unit":"billed-minute","per_units":1},
+    "sip_outbound_mobile": {"value":"1.39","status":"assumption","source":"https://help.plusofon.ru/%D0%A3%D1%81%D0%BB%D1%83%D0%B3%D0%B8/SIP-%D1%82%D1%80%D0%B0%D0%BD%D0%BA Сравнительная ставка по мобильным РФ. Точную цену берут по направлению.","unit":"billed-minute","per_units":1},
+    "additional_monthly": {"value":1,"status":"assumption","source":"Для этой строки введите месячную сумму в RUB из счетов, включая резервные копии, мониторинг, записи, VPN и сопровождение.","unit":"RUB","per_units":1},
+    "vm_cpu": {"value":"1.24","status":"official","source":"https://yandex.cloud/ru/docs/compute/pricing","unit":"100%-vCPU-hour","per_units":1},
+    "vm_memory": {"value":"0.33","status":"official","source":"https://yandex.cloud/ru/docs/compute/pricing","unit":"GB-hour","per_units":1},
+    "public_ipv4": {"value":"0.26352","status":"official","source":"https://yandex.cloud/ru/docs/vpc/pricing","unit":"IP-hour","per_units":1},
+    "cloud_disk_budget": {"value":1,"status":"assumption","source":"Сценарная месячная сумма для диска. Для факта используйте счёт VPS или ставку конкретного SKU.","unit":"RUB","per_units":1},
+    "cloud_egress": {"value":null,"status":"unknown","source":"https://yandex.cloud/ru/docs/vpc/pricing Нужна эффективная ставка сверх бесплатных и включённых объёмов.","unit":"billed-GB","per_units":1},
+    "local_equipment": {"value":1,"status":"assumption","source":"Сценарная цена комплекта в RUB, внесите амортизацию в quantity.","unit":"RUB","per_units":1},
+    "local_power": {"value":8,"status":"assumption","source":"Сценарная цена электричества в RUB/кВт⋅ч.","unit":"kWh","per_units":1}
+  },
+  "common_charges": [
+    {"name":"sip_trunk","category":"telephony","basis":"month","rate":"sip_trunk","quantity":{"value":1,"status":"assumption","source":"Один SIP-транк с одним аккаунтом."}},
+    {"name":"sip_city_number","category":"telephony","basis":"month","rate":"sip_city_number","quantity":{"value":1,"status":"assumption","source":"Один простой городской номер."}},
+    {"name":"sip_inbound","category":"telephony","basis":"call","rate":"sip_inbound","quantity":{"value":3,"status":"assumption","source":"3 тарифицируемых минуты на входящий вызов. Замените по CDR."}},
+    {"name":"sip_outbound_mobile","category":"telephony","basis":"call","rate":"sip_outbound_mobile","quantity":{"value":0,"status":"assumption","source":"Входящий сценарий с оператором через браузер, без внешней переадресации."}},
+    {"name":"additional_monthly","category":"additional","basis":"month","rate":"additional_monthly","quantity":{"value":null,"status":"unknown","source":"Нужны счета и затраты выбранного периода."}}
+  ],
+  "scenarios": [
+    {
+      "name": "cloud",
+      "charges": [
+        {"name":"realtime_input_audio","category":"voice","basis":"call","rate":"realtime_input_audio","quantity":{"value":75,"status":"assumption","source":"75 тарифицируемых секунд входящего аудио на звонок."}},
+        {"name":"realtime_live_tts","category":"voice","basis":"call","rate":"realtime_live_tts","quantity":{"value":45,"status":"assumption","source":"45 тарифицируемых секунд LiveTTS на звонок."}},
+        {"name":"realtime_input_text","category":"voice","basis":"call","rate":"realtime_input_text","quantity":{"value":1500,"status":"assumption","source":"В среднем 1 500 входящих токенов без кеша и токенов инструментов на звонок."}},
+        {"name":"realtime_cached_text","category":"voice","basis":"call","rate":"realtime_cached_text","quantity":{"value":500,"status":"assumption","source":"В среднем 500 кешированных токенов на звонок."}},
+        {"name":"realtime_tool_tokens","category":"voice","basis":"call","rate":"realtime_tool_tokens","quantity":{"value":300,"status":"assumption","source":"В среднем 300 токенов по отдельной ставке инструментов на звонок."}},
+        {"name":"realtime_output_text","category":"voice","basis":"call","rate":"realtime_output_text","quantity":{"value":200,"status":"assumption","source":"В среднем 200 исходящих текстовых токенов на звонок."}},
+        {"name":"vm_cpu","category":"servers","basis":"month","rate":"vm_cpu","quantity":{"value":1440,"status":"assumption","source":"2 vCPU × 720 часов."}},
+        {"name":"vm_memory","category":"servers","basis":"month","rate":"vm_memory","quantity":{"value":2880,"status":"assumption","source":"4 ГБ × 720 часов."}},
+        {"name":"public_ipv4","category":"servers","basis":"month","rate":"public_ipv4","quantity":{"value":720,"status":"assumption","source":"Один активный IPv4 × 720 часов."}},
+        {"name":"cloud_disk_budget","category":"servers","basis":"month","rate":"cloud_disk_budget","quantity":{"value":350,"status":"assumption","source":"Сценарный бюджет диска в месяц."}},
+        {"name":"cloud_egress","category":"servers","basis":"month","rate":"cloud_egress","quantity":{"value":null,"status":"unknown","source":"Нужны биллинговые ГБ исходящего трафика после включённого объёма."}}
+      ]
+    },
+    {
+      "name": "hybrid",
+      "charges": [
+        {"name":"realtime_input_audio","category":"voice","basis":"call","rate":"realtime_input_audio","quantity":{"value":75,"status":"assumption","source":"75 тарифицируемых секунд входящего аудио на звонок."}},
+        {"name":"realtime_live_tts","category":"voice","basis":"call","rate":"realtime_live_tts","quantity":{"value":45,"status":"assumption","source":"45 тарифицируемых секунд LiveTTS на звонок."}},
+        {"name":"realtime_input_text","category":"voice","basis":"call","rate":"realtime_input_text","quantity":{"value":1500,"status":"assumption","source":"В среднем 1 500 входящих токенов без кеша и токенов инструментов на звонок."}},
+        {"name":"realtime_cached_text","category":"voice","basis":"call","rate":"realtime_cached_text","quantity":{"value":500,"status":"assumption","source":"В среднем 500 кешированных токенов на звонок."}},
+        {"name":"realtime_tool_tokens","category":"voice","basis":"call","rate":"realtime_tool_tokens","quantity":{"value":300,"status":"assumption","source":"В среднем 300 токенов по отдельной ставке инструментов на звонок."}},
+        {"name":"realtime_output_text","category":"voice","basis":"call","rate":"realtime_output_text","quantity":{"value":200,"status":"assumption","source":"В среднем 200 исходящих текстовых токенов на звонок."}},
+        {"name":"vm_cpu","category":"servers","basis":"month","rate":"vm_cpu","quantity":{"value":1440,"status":"assumption","source":"2 vCPU × 720 часов."}},
+        {"name":"vm_memory","category":"servers","basis":"month","rate":"vm_memory","quantity":{"value":1440,"status":"assumption","source":"2 ГБ × 720 часов."}},
+        {"name":"public_ipv4","category":"servers","basis":"month","rate":"public_ipv4","quantity":{"value":720,"status":"assumption","source":"Один активный IPv4 × 720 часов."}},
+        {"name":"cloud_disk_budget","category":"servers","basis":"month","rate":"cloud_disk_budget","quantity":{"value":250,"status":"assumption","source":"Сценарный бюджет диска в месяц."}},
+        {"name":"cloud_egress","category":"servers","basis":"month","rate":"cloud_egress","quantity":{"value":null,"status":"unknown","source":"Нужны биллинговые ГБ исходящего трафика после включённого объёма."}},
+        {"name":"edge_depreciation","category":"servers","basis":"month","rate":"local_equipment","quantity":{"value":1500,"status":"assumption","source":"Комплект 54000 RUB, линейная амортизация за 36 месяцев."}},
+        {"name":"edge_power","category":"servers","basis":"month","rate":"local_power","quantity":{"value":43.2,"status":"assumption","source":"60 Вт × 720 часов / 1 000. Средняя мощность по сценарию."}}
+      ]
+    },
+    {
+      "name": "local",
+      "charges": [
+        {"name":"inference_host_depreciation","category":"servers","basis":"month","rate":"local_equipment","quantity":{"value":7000,"status":"assumption","source":"Комплект 252000 RUB, линейная амортизация за 36 месяцев."}},
+        {"name":"inference_host_power","category":"servers","basis":"month","rate":"local_power","quantity":{"value":158.4,"status":"assumption","source":"220 Вт × 720 часов / 1 000. Средняя мощность по сценарию."}}
+      ]
+    }
+  ]
+}
