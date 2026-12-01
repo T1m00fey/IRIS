@@ -19,6 +19,7 @@ from app.api.operator import router as operator_router
 from app.api.operator_audio import router as operator_audio_router
 from app.auth import demo_enabled, require_manager
 from app.auth.credentials import seed_auth
+from app.auth.router import login_limits
 from app.auth.router import router as auth_router
 from app.core.contact_center import service
 from app.core.contact_center.initialize import add_default_departments, initialize, require_schema
@@ -91,7 +92,7 @@ app = FastAPI(
     swagger_ui_oauth2_redirect_url="/api/docs/oauth2-redirect",
     lifespan=lifespan,
 )
-app.add_middleware(SecurityMiddleware)
+app.add_middleware(SecurityMiddleware, admit_login=login_limits.admit_request)
 
 
 @app.exception_handler(RequestValidationError)

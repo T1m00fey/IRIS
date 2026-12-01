@@ -35,10 +35,26 @@
             }
           },
           "401": {
-            "description": "Неверные учётные данные"
+            "description": "Неверные учётные данные",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1.0
+                }
+              }
+            }
           },
           "429": {
-            "description": "Лимит попыток входа исчерпан"
+            "description": "Лимит попыток входа исчерпан или проверка пароля занята",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1.0
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",

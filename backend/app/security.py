@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from contextlib import contextmanager
 from threading import Lock
 from time import monotonic
@@ -67,8 +67,9 @@ MAX_BODY_BYTES = 128 * 1024
 
 
 class SecurityMiddleware:
-    def __init__(self, app: ASGIApp):
+    def __init__(self, app: ASGIApp, *, admit_login: Callable[[str], None]):
         self.app = app
+        self.admit_login = admit_login
         self.clients = WindowLimit(600, 60, max_keys=8192)
         self.voice = WindowLimit(2400, 60, max_keys=8192)
         self.total = WindowLimit(6000, 60, max_keys=1)
@@ -100,6 +101,12 @@ class SecurityMiddleware:
                 if not available or not limiter.take(peer) or not self.total.take("api"):
                     await reject(429, "Лимит запросов исчерпан", {"Retry-After": "60"})
                     return
+                if request.method == "POST" and request.url.path.rstrip("/") == "/api/v1/auth/login":
+                    try:
+                        self.admit_login(peer)
+                    except HTTPException as error:
+                        await reject(error.status_code, error.detail, error.headers)
+                        return
                 if request.method not in {"GET", "HEAD", "OPTIONS"}:
                     chunks = bytearray()
                     try:

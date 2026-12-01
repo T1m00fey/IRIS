@@ -253,6 +253,20 @@ class ContactCenterTest(TestCase):
                               expected=422)
         self.assertEqual(set(result), {"detail"})
 
+    def test_login_request_budget_counts_rejected_input_on_the_http_route(self):
+        self.stop_api()
+        self.env["IRIS_LOGIN_IP_REQUESTS_PER_MINUTE"] = "2"
+        self.start_api()
+        path = "/api/v1/auth/login"
+        for _ in range(2):
+            self.request("POST", path, payload={}, expected=422)
+        with self.assertRaises(HTTPError) as refused:
+            self.open_request(path, method="POST", payload={"username": "manager", "password": "iris-manager"})
+        with refused.exception as response:
+            self.assertEqual(response.code, 429)
+            self.assertGreater(int(response.headers["Retry-After"]), 0)
+        self.request("GET", "/api/v1/auth/me", expected=401)
+
     def test_sse_stream_limit_and_role_revocation(self):
         manager = self.browser_session("manager")
         path = "/api/v1/events"

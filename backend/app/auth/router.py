@@ -1,27 +1,28 @@
+import asyncio
 from datetime import timedelta
 import os
 from secrets import token_urlsafe
 from typing import Annotated, Literal
 
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert
+from starlette.concurrency import run_in_threadpool
 
 from app.auth import (
     COOKIE_NAME, CurrentUser, Database, SessionToken, demo_enabled, is_operator_employee, reject_cross_site_write,
     require_user, token_hash, utc_now,
 )
 from app.auth.credentials import DUMMY_HASH, verify_password
+from app.auth.login_limits import LoginLimits, LoginSettings, rate_limited
 from app.auth.models import PreferencesRecord, SessionRecord, UserRecord
-from app.security import ConnectionLimit, WindowLimit
+from app.database import SessionLocal
 
 
 SESSION_LIFETIME = timedelta(hours=12)
-login_by_peer = WindowLimit(12, 60, max_keys=4096)
-login_by_account = WindowLimit(20, 60, max_keys=4096)
-login_total = WindowLimit(90, 60, max_keys=1)
-password_checks = ConnectionLimit(4, 4)
+login_limits = LoginLimits(LoginSettings.from_env())
 router = APIRouter(prefix="/api/v1/auth", tags=["Авторизация"])
 User = Annotated[CurrentUser, Depends(require_user)]
 
@@ -49,45 +50,68 @@ def secure_cookie(request: Request) -> bool:
 
 
 @router.post("/login", responses={
-    401: {"description": "Неверные учётные данные"},
-    429: {"description": "Лимит попыток входа исчерпан"},
+    401: {"description": "Неверные учётные данные", "headers": {
+        "Retry-After": {"schema": {"type": "integer", "minimum": 1}},
+    }},
+    429: {"description": "Лимит попыток входа исчерпан или проверка пароля занята", "headers": {
+        "Retry-After": {"schema": {"type": "integer", "minimum": 1}},
+    }},
 })
-def login(data: LoginInput, request: Request, response: Response, db: Database, token: SessionToken) -> CurrentUser:
+async def login(data: LoginInput, request: Request, response: Response, token: SessionToken) -> CurrentUser:
     reject_cross_site_write(request)
     username = data.username.casefold()
-    peer = request.client.host if request.client else "unknown"
-    if not login_by_peer.take(peer) or not login_by_account.take(username) or not login_total.take("login"):
-        raise HTTPException(429, "Слишком много попыток входа", headers={"Retry-After": "60"})
-    with password_checks.slot("password") as available:
-        if not available:
-            raise HTTPException(429, "Слишком много попыток входа", headers={"Retry-After": "2"})
-        user = db.scalar(select(UserRecord).where(UserRecord.username == username))
-        valid = verify_password(data.password, user.password_hash if user is not None else DUMMY_HASH)
-    if (not valid or user is None or (user.demo_only and not demo_enabled())
-            or user.role not in ("manager", "operator") or (user.role == "operator" and (
-                user.employee_id is None or not is_operator_employee(db, user.employee_id)
-            ))):
-        raise HTTPException(status_code=401, detail="Неверный логин или пароль")
+    login_limits.begin_account_check(username)
+    authenticated = None
+    try:
+        try:
+            async with asyncio.timeout(login_limits.settings.password_wait_seconds):
+                await login_limits.password_slots.acquire()
+        except TimeoutError as error:
+            raise rate_limited(1) from error
+        try:
+            # Keep the slot and the account reservation until the worker finishes.
+            with CancelScope(shield=True):
+                result = await run_in_threadpool(create_session, username, data.password, token)
+                authenticated = result is not None
+        finally:
+            login_limits.password_slots.release()
+    finally:
+        retry_after = login_limits.finish_account_check(username, authenticated)
 
-    principal = CurrentUser.model_validate(user)
-    now = utc_now()
-    db.execute(delete(SessionRecord).where(SessionRecord.expires_at <= now))
-    if token and len(token) == 43:
-        db.execute(delete(SessionRecord).where(SessionRecord.token_hash == token_hash(token)))
-    older = select(SessionRecord.token_hash).where(SessionRecord.user_id == user.id).order_by(
-        SessionRecord.expires_at.desc(), SessionRecord.token_hash,
-    ).offset(7)
-    db.execute(delete(SessionRecord).where(SessionRecord.token_hash.in_(older)))
-    new_token = token_urlsafe(32)
-    db.add(SessionRecord(token_hash=token_hash(new_token), user_id=user.id, expires_at=now + SESSION_LIFETIME))
-    db.commit()
+    if result is None:
+        raise HTTPException(401, "Неверный логин или пароль", headers={"Retry-After": str(retry_after)})
 
+    principal, new_token = result
     response.headers["Cache-Control"] = "no-store"
     response.set_cookie(
         COOKIE_NAME, new_token, max_age=int(SESSION_LIFETIME.total_seconds()),
         secure=secure_cookie(request), httponly=True, samesite="lax",
     )
     return principal
+
+
+def create_session(username: str, password: str, token: str | None) -> tuple[CurrentUser, str] | None:
+    with SessionLocal.begin() as db:
+        user = db.scalar(select(UserRecord).where(UserRecord.username == username))
+        valid = verify_password(password, user.password_hash if user is not None else DUMMY_HASH)
+        if (not valid or user is None or (user.demo_only and not demo_enabled())
+                or user.role not in ("manager", "operator") or (user.role == "operator" and (
+                    user.employee_id is None or not is_operator_employee(db, user.employee_id)
+                ))):
+            return None
+
+        principal = CurrentUser.model_validate(user)
+        now = utc_now()
+        db.execute(delete(SessionRecord).where(SessionRecord.expires_at <= now))
+        if token and len(token) == 43:
+            db.execute(delete(SessionRecord).where(SessionRecord.token_hash == token_hash(token)))
+        older = select(SessionRecord.token_hash).where(SessionRecord.user_id == user.id).order_by(
+            SessionRecord.expires_at.desc(), SessionRecord.token_hash,
+        ).offset(7)
+        db.execute(delete(SessionRecord).where(SessionRecord.token_hash.in_(older)))
+        new_token = token_urlsafe(32)
+        db.add(SessionRecord(token_hash=token_hash(new_token), user_id=user.id, expires_at=now + SESSION_LIFETIME))
+        return principal, new_token
 
 
 @router.post("/logout", status_code=204)
