@@ -1,5 +1,3 @@
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC
 from hashlib import sha256
 from hmac import digest
@@ -7,7 +5,7 @@ import os
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, PositiveInt, StringConstraints, validate_call
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.contact_center import service
@@ -19,7 +17,7 @@ from app.core.operations_models import (
     CallMessageRecord, CallMessageSource, CallRecord, HandoffConfirmation, OperationEvent, TicketRecord,
 )
 from app.core.schemas import Call, CallMessage, CallOutcome, CallPhase, CallStatus, Department, Handoff, Ticket
-from app.database import SessionLocal
+from app.database import SessionLocal, write_transaction
 
 
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
@@ -39,12 +37,8 @@ class SummaryInput(BaseModel):
     summary: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
 
 
-@contextmanager
-def write_session() -> Iterator[Session]:
-    with SessionLocal.begin() as db:
-        # Reserve SQLite's writer slot before reading the state used for a transition.
-        db.execute(text("BEGIN IMMEDIATE"))
-        yield db
+def write_session():
+    return write_transaction(SessionLocal)
 
 
 def require_call(db: Session, call_id: str) -> CallRecord:
