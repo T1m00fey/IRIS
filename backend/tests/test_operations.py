@@ -8,7 +8,7 @@ from unittest.mock import patch
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core import call_ingest, operations
+from app.core import voice_identity, call_ingest, operations
 from app.core.contact_center.initialize import add_default_departments
 from app.core.contact_center.models import VoiceReceipt
 from app.core.crm_seed import seed_crm
@@ -141,32 +141,6 @@ class OperationsTest(TestCase):
             with self.assertRaises(operations.OperationConflict):
                 call_ingest.confirm_ticket(call.id, handoff, message.id, Department.CONNECTION)
 
-    def test_account_details_are_scoped_to_verified_call(self):
-        with patch.object(call_ingest, "SessionLocal", sessionmaker(bind=self.engine)):
-            call = call_ingest.start_call("voice/scope", "+70000000046")
-            call_ingest.mark_connected(call.id)
-            self.assertFalse(call_ingest.identify_customer(call.id, "100047", "12"))
-            with self.assertRaises(operations.OperationConflict):
-                call_ingest.get_account_details(call.id)
-
-            self.assertTrue(call_ingest.identify_customer(call.id, "100046", "12"))
-            first_account = call_ingest.get_account_details(call.id)
-            self.assertEqual(first_account.number, "100046")
-            self.assertEqual([payment.id for payment in first_account.payments], ["payment_100046"])
-            self.assertEqual(first_account.active_incidents, [])
-
-            self.assertTrue(call_ingest.identify_customer(call.id, "100047", "304"))
-            second_account = call_ingest.get_account_details(call.id)
-            self.assertEqual(second_account.number, "100047")
-            self.assertEqual([payment.id for payment in second_account.payments], ["payment_100047"])
-            self.assertEqual([incident.id for incident in second_account.active_incidents], ["NET-104"])
-            self.assertFalse(call_ingest.identify_customer(call.id, "100042", "42"))
-            self.assertEqual(call_ingest.get_account_details(call.id), second_account)
-
-            call_ingest.finish_call(call.id, CallStatus.COMPLETED, CallOutcome.ANSWERED)
-            with self.assertRaises(operations.OperationConflict):
-                call_ingest.get_account_details(call.id)
-
     def test_ingest_rolls_back_conflicts_and_replays_provider_events(self):
         with (
             patch.dict(os.environ, {"IRIS_CONTACT_CENTER": "0"}),
@@ -181,8 +155,8 @@ class OperationsTest(TestCase):
 
             active = call_ingest.mark_connected(call.id)
             self.assertEqual(active.phase, CallPhase.AI_ACTIVE)
-            self.assertFalse(call_ingest.identify_customer(call.id, "100042", "15"))
-            self.assertTrue(call_ingest.identify_customer(call.id, "100042", "42"))
+            with call_ingest.write_session() as db:
+                voice_identity.confirm(db, call.id, "100042", "test-manager")
             message = call_ingest.MessageInput(event_id="provider-event-1", speaker="customer", text="Да, передайте.")
             with ThreadPoolExecutor(max_workers=2) as executor:
                 first, second = executor.map(lambda _: call_ingest.append_message(call.id, message), range(2))

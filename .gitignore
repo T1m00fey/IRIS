@@ -21,6 +21,7 @@ playwright-report/
 .venv*/
 venv/
 .qa-venv/
+.qa-venv-data/
 *.db
 *.db-*
 *.sqlite

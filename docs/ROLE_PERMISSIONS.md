@@ -14,6 +14,6 @@
 
 ## Контракт сессии
 
-- `POST /api/v1/auth/login` принимает `username` и `password`. `GET /api/v1/auth/me` возвращает `id`, `username`, `full_name`, `role`, `employee_id` и `company`. Вход выдаёт cookie `iris_session` с `HttpOnly` и `SameSite=Lax` на 12 часов. Для HTTPS используется `Secure`. Его можно принудительно включить через `IRIS_SECURE_COOKIE=1`.
+- `POST /api/v1/auth/login` принимает `username` и `password`. `GET /api/v1/auth/me` возвращает `id`, `username`, `full_name`, `role`, `employee_id` и `company`. Вход выдаёт cookie `iris_session` с `HttpOnly` и `SameSite=Lax` на 12 часов. В рабочем режиме cookie всегда имеет флаг `Secure` и требует HTTPS. Для HTTP на локальном стенде используйте `IRIS_DEMO=1`. Для одного сотрудника хранится до восьми сессий.
 - `POST /api/v1/auth/logout` отзывает текущую сессию и удаляет cookie. `GET /api/v1/auth/preferences` читает настройки пользователя, `PATCH` сохраняет изменённые поля. Доступны плотность, состояние боковой панели, раскрытие сводки, параметры уведомлений и громкость.
 - `IRIS_DEMO=1` включает учебные учётные записи. Для конфигурации вне деморежима используются `IRIS_MANAGER_PASSWORD` и `IRIS_OPERATOR_PASSWORD`. `IRIS_OPERATOR_EMPLOYEE_ID` связывает оператора с существующим сотрудником. Для интеграций отдельно используются Bearer-токены Voice и внешнего операторского API. [Маршруты авторизации](../backend/app/auth/router.py) · [Настройка учётных записей](../backend/app/auth/credentials.py)

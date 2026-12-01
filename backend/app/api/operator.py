@@ -99,6 +99,10 @@ def workspace(employee_id: Operator) -> OperatorWorkspace:
         current_account = None
         if context.call_id:
             calls = operations.list_calls(db, [CallRecord.id == context.call_id], 1, 0).items
+            if context.assignment and context.assignment.state == "offered":
+                calls = [call.model_copy(update={
+                    "customer_id": None, "customer_name": None, "account_number": None, "summary": None,
+                }) for call in calls]
         if context.assignment and context.assignment.state in ("accepted", "connected"):
             call = db.get(CallRecord, context.assignment.call_id)
             if call and call.status == CallStatus.ACTIVE and call.customer_id and call.account_number:
@@ -216,10 +220,12 @@ def confirm_summary(call_id: str, employee_id: Operator) -> CallDetail:
     responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
 )
 async def event_stream(
-    request: Request, employee_id: Operator, last_event_id: Annotated[str | None, Header()] = None,
+    request: Request, user: Annotated[CurrentUser, Depends(require_operator)],
+    last_event_id: Annotated[str | None, Header()] = None,
 ) -> StreamingResponse:
     return await stream_events(
-        request, last_event_id, partial(contact_center.operator_events_after, employee_id), authorized=session_is_active,
+        request, last_event_id, partial(contact_center.operator_events_after, user.employee_id),
+        partial(session_is_active, principal=user), connection_key=user.id,
     )
 
 

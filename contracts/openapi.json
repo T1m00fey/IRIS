@@ -3,7 +3,7 @@
   "info": {
     "title": "IRIS API",
     "description": "Единый API CRM и Contact Center Core. Кабинеты используют сессию IRIS и SSE. Сервисные вызовы Voice используют отдельный Bearer-токен.",
-    "version": "0.2.1"
+    "version": "0.3.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -36,6 +36,9 @@
           },
           "401": {
             "description": "Неверные учётные данные"
+          },
+          "429": {
+            "description": "Лимит попыток входа исчерпан"
           },
           "422": {
             "description": "Validation Error",
@@ -1109,6 +1112,110 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Требуется вход"
+          },
+          "403": {
+            "description": "Требуются права руководителя"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/calls/{call_id}/confirm-identity": {
+      "post": {
+        "tags": [
+          "Операции"
+        ],
+        "summary": "Confirm Identity",
+        "operationId": "confirm_identity_api_v1_calls__call_id__confirm_identity_post",
+        "security": [
+          {
+            "IrisSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "title": "Call Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdentityConfirmation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Требуется вход"
+          },
+          "403": {
+            "description": "Требуются права руководителя"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Операции"
+        ],
+        "summary": "Revoke Identity",
+        "operationId": "revoke_identity_api_v1_calls__call_id__confirm_identity_delete",
+        "security": [
+          {
+            "IrisSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "title": "Call Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "401": {
             "description": "Требуется вход"
@@ -3574,6 +3681,9 @@
           "401": {
             "description": "Нужен сервисный токен Voice"
           },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
+          },
           "404": {
             "description": "Звонок или связанная запись не найдены"
           },
@@ -3621,6 +3731,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -3672,13 +3785,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Call"
+                  "$ref": "#/components/schemas/RegisteredCall"
                 }
               }
             }
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -3726,8 +3842,28 @@
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Call Id"
             }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "responses": {
@@ -3744,6 +3880,9 @@
           "401": {
             "description": "Нужен сервисный токен Voice"
           },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
+          },
           "404": {
             "description": "Звонок или связанная запись не найдены"
           },
@@ -3766,13 +3905,13 @@
         }
       }
     },
-    "/api/v1/voice/calls/{call_id}/identify": {
+    "/api/v1/voice/calls/{call_id}/customer-search": {
       "post": {
         "tags": [
           "Voice"
         ],
-        "summary": "Identify Customer",
-        "operationId": "identify_customer_api_v1_voice_calls__call_id__identify_post",
+        "summary": "Search Customer",
+        "operationId": "search_customer_api_v1_voice_calls__call_id__customer_search_post",
         "security": [
           {
             "VoiceBearer": []
@@ -3785,8 +3924,28 @@
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Call Id"
             }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "requestBody": {
@@ -3794,7 +3953,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IdentifyCustomer"
+                "$ref": "#/components/schemas/CustomerSearch"
               }
             }
           }
@@ -3805,13 +3964,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IdentificationResult"
+                  "$ref": "#/components/schemas/CustomerMatch"
                 }
               }
             }
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -3822,195 +3984,8 @@
           "503": {
             "description": "Интеграция Voice не настроена"
           },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/voice/caller-lookup": {
-      "post": {
-        "tags": [
-          "Voice"
-        ],
-        "summary": "Lookup Caller",
-        "operationId": "lookup_caller_api_v1_voice_caller_lookup_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CallerLookup"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CallerMatch"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Нужен сервисный токен Voice"
-          },
-          "404": {
-            "description": "Звонок или связанная запись не найдены"
-          },
-          "409": {
-            "description": "Событие несовместимо с текущим состоянием"
-          },
-          "503": {
-            "description": "Интеграция Voice не настроена"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "VoiceBearer": []
-          }
-        ]
-      }
-    },
-    "/api/v1/voice/calls/{call_id}/verify-caller": {
-      "post": {
-        "tags": [
-          "Voice"
-        ],
-        "summary": "Verify Caller",
-        "operationId": "verify_caller_api_v1_voice_calls__call_id__verify_caller_post",
-        "security": [
-          {
-            "VoiceBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "call_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Call Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/VerifyCaller"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CallerVerification"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Нужен сервисный токен Voice"
-          },
-          "404": {
-            "description": "Звонок или связанная запись не найдены"
-          },
-          "409": {
-            "description": "Событие несовместимо с текущим состоянием"
-          },
-          "503": {
-            "description": "Интеграция Voice не настроена"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/voice/calls/{call_id}/revoke-identification": {
-      "post": {
-        "tags": [
-          "Voice"
-        ],
-        "summary": "Revoke Identification",
-        "operationId": "revoke_identification_api_v1_voice_calls__call_id__revoke_identification_post",
-        "security": [
-          {
-            "VoiceBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "call_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Call Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Revoke Identification Api V1 Voice Calls  Call Id  Revoke Identification Post"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Нужен сервисный токен Voice"
-          },
-          "404": {
-            "description": "Звонок или связанная запись не найдены"
-          },
-          "409": {
-            "description": "Событие несовместимо с текущим состоянием"
-          },
-          "503": {
-            "description": "Интеграция Voice не настроена"
+          "429": {
+            "description": "Лимит поиска исчерпан"
           },
           "422": {
             "description": "Validation Error",
@@ -4044,8 +4019,28 @@
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Call Id"
             }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "responses": {
@@ -4054,13 +4049,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountDetail"
+                  "$ref": "#/components/schemas/VoiceAccount"
                 }
               }
             }
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -4103,8 +4101,28 @@
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Call Id"
             }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "requestBody": {
@@ -4130,6 +4148,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -4172,8 +4193,28 @@
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Call Id"
             }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "requestBody": {
@@ -4199,6 +4240,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -4245,6 +4289,24 @@
               "maxLength": 255,
               "title": "Call Id"
             }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "requestBody": {
@@ -4270,6 +4332,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -4312,8 +4377,28 @@
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Call Id"
             }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "requestBody": {
@@ -4339,6 +4424,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -4381,8 +4469,28 @@
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Call Id"
             }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "responses": {
@@ -4406,6 +4514,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -4443,22 +4554,44 @@
         ],
         "parameters": [
           {
-            "name": "call_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Call Id"
-            }
-          },
-          {
             "name": "assignment_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Assignment Id"
             }
+          },
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "title": "Call Id"
+            }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "responses": {
@@ -4474,6 +4607,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -4511,22 +4647,44 @@
         ],
         "parameters": [
           {
-            "name": "call_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Call Id"
-            }
-          },
-          {
             "name": "assignment_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Assignment Id"
             }
+          },
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "title": "Call Id"
+            }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "responses": {
@@ -4542,6 +4700,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -4584,8 +4745,28 @@
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Call Id"
             }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "responses": {
@@ -4605,6 +4786,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -4642,22 +4826,44 @@
         ],
         "parameters": [
           {
-            "name": "call_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Call Id"
-            }
-          },
-          {
             "name": "command_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
               "title": "Command Id"
             }
+          },
+          {
+            "name": "call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "title": "Call Id"
+            }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "responses": {
@@ -4673,6 +4879,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -4719,6 +4928,24 @@
               "maxLength": 255,
               "title": "Call Id"
             }
+          },
+          {
+            "name": "x-iris-call-context",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Токен контекста из регистрации звонка. Обязателен.",
+              "title": "X-Iris-Call-Context"
+            },
+            "description": "Токен контекста из регистрации звонка. Обязателен."
           }
         ],
         "requestBody": {
@@ -4744,6 +4971,9 @@
           },
           "401": {
             "description": "Нужен сервисный токен Voice"
+          },
+          "403": {
+            "description": "Требуется контекст текущего звонка"
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -5403,6 +5633,11 @@
             "type": "boolean",
             "title": "Can Join"
           },
+          "identity_confirmed": {
+            "type": "boolean",
+            "title": "Identity Confirmed",
+            "default": false
+          },
           "summary_reviewed_at": {
             "anyOf": [
               {
@@ -5589,69 +5824,6 @@
           "failed"
         ],
         "title": "CallStatus"
-      },
-      "CallerLookup": {
-        "properties": {
-          "caller_phone": {
-            "type": "string",
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Caller Phone"
-          }
-        },
-        "type": "object",
-        "required": [
-          "caller_phone"
-        ],
-        "title": "CallerLookup"
-      },
-      "CallerMatch": {
-        "properties": {
-          "status": {
-            "type": "string",
-            "title": "Status"
-          },
-          "can_verify": {
-            "type": "boolean",
-            "title": "Can Verify"
-          },
-          "first_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "First Name"
-          }
-        },
-        "type": "object",
-        "required": [
-          "status",
-          "can_verify"
-        ],
-        "title": "CallerMatch"
-      },
-      "CallerVerification": {
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "verified",
-              "incorrect_pin",
-              "verification_locked",
-              "verification_unavailable"
-            ],
-            "title": "Status"
-          }
-        },
-        "type": "object",
-        "required": [
-          "status"
-        ],
-        "title": "CallerVerification"
       },
       "CaseContext": {
         "properties": {
@@ -5841,7 +6013,7 @@
       "ConfirmTicket": {
         "properties": {
           "handoff": {
-            "$ref": "#/components/schemas/Handoff"
+            "$ref": "#/components/schemas/VoiceHandoff"
           },
           "confirmation_message_id": {
             "type": "integer",
@@ -5867,6 +6039,7 @@
             "title": "Account Number"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "handoff",
@@ -6076,6 +6249,24 @@
         ],
         "title": "CustomerList"
       },
+      "CustomerMatch": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "not_found",
+              "needs_clarification",
+              "matched"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "CustomerMatch"
+      },
       "CustomerNote": {
         "properties": {
           "id": {
@@ -6120,6 +6311,78 @@
           "text"
         ],
         "title": "CustomerNoteInput"
+      },
+      "CustomerSearch": {
+        "properties": {
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full Name"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "apartment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apartment"
+          },
+          "account_number": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Number"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CustomerSearch"
       },
       "CustomerSummary": {
         "properties": {
@@ -6675,6 +6938,7 @@
             "$ref": "#/components/schemas/CallOutcome"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "status",
@@ -6764,40 +7028,21 @@
         ],
         "title": "Handoff"
       },
-      "IdentificationResult": {
+      "IdentityConfirmation": {
         "properties": {
-          "identified": {
-            "type": "boolean",
-            "title": "Identified"
-          }
-        },
-        "type": "object",
-        "required": [
-          "identified"
-        ],
-        "title": "IdentificationResult"
-      },
-      "IdentifyCustomer": {
-        "properties": {
-          "account_id": {
+          "account_number": {
             "type": "string",
             "maxLength": 255,
             "minLength": 1,
-            "title": "Account Id"
-          },
-          "apartment": {
-            "type": "string",
-            "maxLength": 32,
-            "minLength": 1,
-            "title": "Apartment"
+            "title": "Account Number"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
-          "account_id",
-          "apartment"
+          "account_number"
         ],
-        "title": "IdentifyCustomer"
+        "title": "IdentityConfirmation"
       },
       "IncidentDetail": {
         "properties": {
@@ -6906,6 +7151,7 @@
             "title": "Password"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "username",
@@ -7094,6 +7340,7 @@
             "title": "Created At"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "event_id",
@@ -7292,6 +7539,11 @@
           "can_join": {
             "type": "boolean",
             "title": "Can Join"
+          },
+          "identity_confirmed": {
+            "type": "boolean",
+            "title": "Identity Confirmed",
+            "default": false
           },
           "summary_reviewed_at": {
             "anyOf": [
@@ -7896,6 +8148,7 @@
             "title": "Required Skills"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "event_id"
@@ -7914,6 +8167,7 @@
             "title": "Call Ids"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "call_ids"
@@ -7935,6 +8189,157 @@
           "finished_call_ids"
         ],
         "title": "ReconciledAsteriskCalls"
+      },
+      "RegisteredCall": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CallStatus"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallPhase"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CallOutcome"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Department"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "caller_phone_masked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Phone Masked"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "customer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Id"
+          },
+          "customer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Name"
+          },
+          "account_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Number"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Seconds"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "context_token": {
+            "type": "string",
+            "title": "Context Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "phase",
+          "outcome",
+          "department",
+          "caller_phone_masked",
+          "started_at",
+          "connected_at",
+          "ended_at",
+          "context_token"
+        ],
+        "title": "RegisteredCall"
       },
       "Specialization": {
         "type": "string",
@@ -7984,6 +8389,7 @@
             "title": "Caller Phone"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "provider_call_id"
@@ -8005,6 +8411,7 @@
             "title": "Summary"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "event_id",
@@ -8309,26 +8716,33 @@
         ],
         "title": "VerifiedFact"
       },
-      "VerifyCaller": {
+      "VoiceAccount": {
         "properties": {
-          "caller_phone": {
-            "type": "string",
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Caller Phone"
+          "tariff_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tariff Name"
           },
-          "pin": {
-            "type": "string",
-            "pattern": "^[0-9]{6}$",
-            "title": "Pin"
+          "service_outage": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Outage"
           }
         },
         "type": "object",
-        "required": [
-          "caller_phone",
-          "pin"
-        ],
-        "title": "VerifyCaller"
+        "title": "VoiceAccount"
       },
       "VoiceCommand": {
         "properties": {
@@ -8390,6 +8804,116 @@
           "acknowledged_at"
         ],
         "title": "VoiceCommand"
+      },
+      "VoiceFact": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Text"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Source"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text",
+          "source",
+          "checked_at"
+        ],
+        "title": "VoiceFact"
+      },
+      "VoiceHandoff": {
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Ticket Id"
+          },
+          "customer_request": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Customer Request"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Summary"
+          },
+          "customer_report": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Customer Report"
+          },
+          "verified_facts": {
+            "items": {
+              "$ref": "#/components/schemas/VoiceFact"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Verified Facts"
+          },
+          "assumptions": {
+            "items": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Assumptions"
+          },
+          "actions_taken": {
+            "items": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Actions Taken"
+          },
+          "open_question": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Open Question"
+          },
+          "secondary_questions": {
+            "items": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Secondary Questions"
+          },
+          "confirmed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Confirmed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ticket_id",
+          "customer_request",
+          "summary",
+          "customer_report",
+          "verified_facts",
+          "open_question",
+          "secondary_questions",
+          "confirmed_at"
+        ],
+        "title": "VoiceHandoff"
       },
       "Workspace": {
         "properties": {

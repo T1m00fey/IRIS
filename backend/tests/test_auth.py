@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.auth import COOKIE_NAME, find_session_user, require_manager, require_operator, token_hash, utc_now
 from app.auth.credentials import seed_auth
 from app.auth.models import SessionRecord
+from app.security import WindowLimit
 from app.auth.router import LoginInput, Preferences, get_preferences, login, logout, update_preferences
 from app.core.crm_models import Customer
 from app.core.operations_models import EmployeeRecord
@@ -30,6 +31,9 @@ class AuthTest(TestCase):
             status="available", updated_at=utc_now(),
         ))
         self.db.flush()
+        for name, count, keys in [("login_by_peer", 12, 4096), ("login_by_account", 20, 4096),
+                                  ("login_total", 90, 1)]:
+            self.enterContext(patch(f"app.auth.router.{name}", WindowLimit(count, 60, max_keys=keys)))
         seed_auth(self.db)
         self.db.commit()
 
@@ -83,3 +87,15 @@ class AuthTest(TestCase):
         self.assertTrue(updated.sidebar_collapsed)
         self.assertEqual(updated.density, "compact")
         self.assertEqual(get_preferences(manager, Response(), self.db), Preferences())
+
+    def test_login_budget_is_checked_before_password_derivation(self):
+        fake_hash_check = self.enterContext(patch("app.auth.router.verify_password", return_value=False))
+        data = LoginInput(username="manager", password="synthetic-test-secret")
+        for _ in range(12):
+            with self.assertRaises(HTTPException) as denied:
+                login(data, request(), Response(), self.db, None)
+            self.assertEqual(denied.exception.status_code, 401)
+        with self.assertRaises(HTTPException) as denied:
+            login(data, request(), Response(), self.db, None)
+        self.assertEqual(denied.exception.status_code, 429)
+        self.assertEqual(fake_hash_check.call_count, 12)

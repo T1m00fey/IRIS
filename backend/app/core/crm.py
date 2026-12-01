@@ -27,14 +27,6 @@ def caller_phone_digits(phone: str) -> str:
     return f"7{digits}" if len(digits) == 10 else digits
 
 
-def customer_for_caller_phone(db: Session, digits: str) -> Customer | None:
-    if not 7 <= len(digits) <= 15:
-        return None
-    forms = [digits, digits[1:]] if len(digits) == 11 and digits.startswith("7") else [digits]
-    matches = db.scalars(select(Customer).where(func.phone_digits(Customer.phone).in_(forms)).limit(2)).all()
-    return matches[0] if len(matches) == 1 else None
-
-
 def with_utc(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=UTC) if value is not None else None
 

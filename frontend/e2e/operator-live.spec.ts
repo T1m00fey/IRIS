@@ -19,12 +19,21 @@ async function capture(page: Page, name: string) {
   }
 }
 
+const contexts = new Map<string, string>()
+
+function voiceHeaders(path: string): Record<string, string> {
+  const context = contexts.get(path.split('/')[2])
+  return { Authorization: 'Bearer ' + voiceToken, ...(context ? { 'X-IRIS-Call-Context': context } : {}) }
+}
+
 async function voice(request: APIRequestContext, path: string, data?: object) {
   const response = await request.post('/api/v1/voice' + path, {
-    data, headers: { Authorization: 'Bearer ' + voiceToken },
+    data, headers: voiceHeaders(path),
   })
   expect(response.ok(), path + ' returned ' + response.status() + '\n' + await response.text()).toBeTruthy()
-  return response.json()
+  const body = await response.json()
+  if (path === '/calls') contexts.set(body.id, body.context_token)
+  return body
 }
 
 test('operator receives an SSE offer and controls the live call while reading history', async ({ page, context, browser }) => {
@@ -42,13 +51,16 @@ test('operator receives an SSE offer and controls the live call while reading hi
     await expect(manager.getByRole('banner').getByText('В реальном времени')).toBeVisible()
     const banner = page.getByRole('region', { name: 'Текущий звонок' })
     const activeCalls = manager.getByRole('region', { name: 'Активные звонки' })
-    const createCall = async (account: string, apartment: string, options: { callerPhone?: string; withHandoff?: boolean } = {}) => {
+    const createCall = async (account: string, options: { callerPhone?: string; withHandoff?: boolean } = {}) => {
       const call = await voice(context.request, '/calls', {
         provider_call_id: 'iris-browser-qa-' + randomUUID(), caller_phone: options.callerPhone,
       }) as { id: string }
       const path = '/calls/' + call.id
       await voice(context.request, path + '/connected')
-      expect(await voice(context.request, path + '/identify', { account_id: account, apartment })).toEqual({ identified: true })
+      const confirmation = await managerContext.request.post('/api/v1' + path + '/confirm-identity', {
+        data: { account_number: account },
+      })
+      expect(confirmation.status()).toBe(204)
       const message = await voice(context.request, path + '/messages', { event_id: 'consent', speaker: 'customer', text: 'Да, передайте звонок в поддержку.' })
       await voice(context.request, path + '/summary', { event_id: 'summary', summary: 'Учебный звонок. Восстановить связь после оплаты.' })
       if (options.withHandoff) {
@@ -74,14 +86,14 @@ test('operator receives an SSE offer and controls the live call while reading hi
       expect((await accepted).ok()).toBeTruthy()
       await expect(banner.getByText('Ожидаем подтверждение Voice')).toBeVisible()
       const assignment = await context.request.get('/api/v1/voice' + path + '/assignment', {
-        headers: { Authorization: 'Bearer ' + voiceToken },
+        headers: voiceHeaders(path),
       })
       expect(assignment.ok()).toBeTruthy()
       const { id } = await assignment.json() as { id: string }
       await voice(context.request, path + '/assignments/' + id + '/connected')
       await expect(banner.getByText('Активный разговор')).toBeVisible()
     }
-    const { path: first, messageId } = await createCall('100045', '8', { callerPhone: '+70000000045' })
+    const { path: first, messageId } = await createCall('100045', { callerPhone: '+70000000045' })
     await connectCall(first)
     await voice(context.request, first + '/ticket', {
       handoff: {
@@ -111,10 +123,9 @@ test('operator receives an SSE offer and controls the live call while reading hi
     await capture(page, 'operator-customer')
     await page.goBack()
 
-    const { path: second } = await createCall('100042', '42', { withHandoff: true })
+    const { path: second } = await createCall('100042', { withHandoff: true })
     await expect(activeCalls.getByText('Анна Петрова', { exact: true })).toBeVisible()
     await expect(banner.getByText('Входящий звонок')).toBeVisible()
-    await expect(banner.getByText('Пропал интернет на всех устройствах')).toBeVisible()
     await capture(page, 'operator-workspace-offer')
     await connectCall(second)
     await expect(page).toHaveURL(new RegExp(first.split('/').at(-1) + '$'))
@@ -145,40 +156,35 @@ test('operator receives an SSE offer and controls the live call while reading hi
   }
 })
 
-test('operator sees the caller and account resolved by phone without a PIN', async ({ page, context }) => {
+test('operator sees the account only after staff confirmation', async ({ page, context, browser }) => {
   const login = await context.request.post('/api/v1/auth/login', { data: { username: 'operator', password: 'iris-operator' } })
   expect(login.ok()).toBeTruthy()
   const call = await voice(context.request, '/calls', {
     provider_call_id: 'iris-caller-qa-' + randomUUID(), caller_phone: '+70000000042',
   }) as { id: string }
   const path = '/calls/' + call.id
-  await page.route('**/api/v1/operator/customers/*', route => route.abort())
   await voice(context.request, path + '/connected')
-  await voice(context.request, path + '/handoff', { event_id: 'handoff', department: 'technical_support', priority: 'high' })
+  expect(await voice(context.request, path + '/customer-search', {})).toEqual({ status: 'matched' })
+  await voice(context.request, path + '/handoff', { event_id: 'handoff', department: 'technical_support' })
+  const manager = await browser.newContext({ baseURL: test.info().project.use.baseURL })
   try {
     await page.goto('/workspace')
     const banner = page.getByRole('region', { name: 'Текущий звонок' })
-    const customer = page.getByRole('complementary', { name: 'Данные клиента' })
     await expect(banner.getByText('Входящий звонок')).toBeVisible()
-    await expect(banner.getByRole('heading', { name: 'Анна Петрова' })).toBeVisible()
-    await expect(customer.getByText('Лицевой счёт 100042')).toBeVisible()
-    await expect(customer.getByText('Домашний 200')).toHaveCount(0)
+    await expect(banner.getByRole('heading', { name: 'Анна Петрова' })).toHaveCount(0)
     await banner.getByRole('button', { name: 'Принять звонок' }).click()
-
-    await expect(banner.getByText('Ожидаем подтверждение Voice')).toBeVisible()
+    const customer = page.getByRole('complementary', { name: 'Данные клиента' })
+    await expect(customer.getByText('Домашний 200')).toHaveCount(0)
+    const login = await manager.request.post('/api/v1/auth/login', { data: { username: 'manager', password: 'iris-manager' } })
+    expect(login.ok()).toBeTruthy()
+    const managerPage = await manager.newPage()
+    await managerPage.goto(path)
+    await managerPage.getByRole('textbox', { name: 'Номер договора' }).fill('100042')
+    await managerPage.getByRole('button', { name: 'Подтвердить личность' }).click()
     await expect(customer.getByText('Домашний 200')).toBeVisible()
-    await expect(customer.getByText('200 Мбит/с')).toBeVisible()
     await expect(customer.getByRole('link', { name: 'Открыть профиль клиента' })).toBeVisible()
-
-    const assignment = await context.request.get('/api/v1/voice' + path + '/assignment', {
-      headers: { Authorization: 'Bearer ' + voiceToken },
-    })
-    expect(assignment.ok()).toBeTruthy()
-    const { id } = await assignment.json() as { id: string }
-    await voice(context.request, path + '/assignments/' + id + '/connected')
-    await expect(banner.getByText('Активный разговор')).toBeVisible()
-    await expect(customer.getByText('Лицевой счёт 100042')).toBeVisible()
   } finally {
+    await manager.close()
     await voice(context.request, path + '/finish', { status: 'completed', outcome: 'unresolved' })
   }
 })
@@ -213,7 +219,7 @@ test('a denied microphone leaves the offer available for another accept attempt'
     await expect(banner.getByRole('alert')).toContainText('Разрешите микрофон для сайта')
     await expect(accept).toBeEnabled()
     const assignment = await context.request.get('/api/v1/voice' + path + '/assignment', {
-      headers: { Authorization: 'Bearer ' + voiceToken },
+      headers: voiceHeaders(path),
     })
     const offer = await assignment.json()
     expect(offer.state).toBe('offered')

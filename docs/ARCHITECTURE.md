@@ -185,33 +185,7 @@ erDiagram
 
 ## 8. Внутренний контракт Voice ↔ Core
 
-Модуль `app.core.call_ingest` принимает события через синхронные функции Python. Асинхронный Voice вызывает их в пуле потоков. FastAPI и Voice используют один `DATABASE_PATH`. Перед обработкой событий Core инициализирует таблицы через `app.database.init_database()`.
-
-```python
-start_call(provider_call_id: str, caller_phone: str | None = None) -> Call
-mark_connected(call_id: str) -> Call
-identify_customer(call_id: str, account_id: str, apartment: str) -> bool
-get_account_details(call_id: str) -> AccountDetail
-append_message(call_id: str, message: MessageInput) -> CallMessage
-confirm_ticket(
-    call_id: str,
-    handoff: Handoff,
-    confirmation_message_id: int,
-    department: Department,
-    account_number: str | None = None,
-) -> Ticket
-finish_call(call_id: str, status: CallStatus, outcome: CallOutcome) -> Call
-```
-
-Voice передаёт стабильный идентификатор вызова, уникальный для провайдера или транка. Core создаёт состояние `ringing`. `mark_connected` переводит звонок в `active` и `ai_active`. Повтор события возвращает сохранённую запись.
-
-- `identify_customer` сверяет учебный счёт и квартиру, привязывает счёт к активному звонку. После идентификации другой договор должен принадлежать тому же клиенту. Для абонента без идентификации можно сохранить обращение без счёта.
-- `get_account_details` возвращает данные текущего подтверждённого счёта из CRM, в том числе тариф, баланс, оборудование, платежи и активные инциденты по адресу. До идентификации и после завершения звонка Core возвращает конфликт.
-- `MessageInput` содержит стабильный `event_id` в рамках звонка, `speaker` со значением `customer`, `assistant` или `operator`, текст и необязательное `created_at` с часовым поясом. `append_message` возвращает `id` сохранённой реплики. Повтор события возвращает тот же ID, повтор с другим содержимым вызывает конфликт.
-- Voice хранит актуальную версию черновика и вызывает `confirm_ticket` после явного согласия абонента. Core проверяет, что указанная реплика принадлежит клиенту текущего звонка, и присваивает сводке время этой реплики. В одной транзакции Core создаёт обращение, переводит разговор в `waiting_for_operator` и сохраняет событие. Повтор того же подтверждения возвращает существующее обращение. Учебный сценарий поддерживает одно голосовое обращение на звонок.
-- `finish_call` принимает `completed`, `abandoned` или `failed`. Из `ringing` можно перейти в `abandoned` или `failed`. Повтор или запоздалое событие сохраняет финальное состояние. При существующем обращении итог `ticket_created` сохраняется даже при обрыве связи.
-
-Перед подключением полноценного диалога следует связать чтение предыдущих обращений с подтверждённым контекстом звонка. При смене темы, адреса или резюме Voice запрашивает согласие на обновлённую версию.
+Voice передаёт события по HTTP. Core использует `DATABASE_PATH`, а локальная SQLite Voice использует `IRIS_DB_PATH`. Регистрация возвращает идентификатор и отдельный контекст звонка. Поиск возвращает статус совпадения. Руководитель подтверждает личность для конкретного счёта в активном звонке. Допустимые поля для Voice определяет конфигурация Core. [Контракт Voice и Core](VOICE_CORE_INTEGRATION.md)
 
 Пример черновика `TicketDraft`:
 

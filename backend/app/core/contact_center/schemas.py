@@ -20,6 +20,8 @@ CommandKind = Literal["connect", "hold", "resume", "transfer", "end", "cancel_co
 
 
 class QueueRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     event_id: Identifier
     department: Code | None = None
     category: Code | None = Field(

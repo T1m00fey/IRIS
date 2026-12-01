@@ -16,12 +16,15 @@ from app.core.contact_center.models import AssignmentRecord
 from app.core.operations_models import CallRecord
 from app.core.schemas import CallStatus
 from app.database import SessionLocal
+from app.security import ConnectionLimit, WindowLimit, origin_matches
 
 
 router = APIRouter()
 AUDIO_FRAME_BYTES = 320
 CONNECTED_EVENT = '{"type":"connected"}'
 ASSIGNMENT_ID = re.compile(r"[0-9a-f]{32}")
+audio_connections = ConnectionLimit(1, 64)
+audio_handshakes = WindowLimit(120, 60, max_keys=4096)
 
 
 def audio_upstream() -> str | None:
@@ -42,13 +45,10 @@ def browser_audio_available() -> bool:
 
 def same_origin(websocket: WebSocket) -> bool:
     try:
-        origin = urlsplit(websocket.headers.get("origin", ""))
         scheme = "https" if websocket.url.scheme == "wss" else "http"
-        default_port = 443 if scheme == "https" else 80
-        return (origin.scheme == scheme and origin.hostname == websocket.url.hostname
-                and (origin.port or default_port) == (websocket.url.port or default_port)
-                and not (origin.path or origin.query or origin.fragment) and origin.username is None
-                and websocket.headers.get("sec-fetch-site") != "cross-site")
+        return websocket.headers.get("sec-fetch-site") != "cross-site" and origin_matches(
+            websocket.headers.get("origin", ""), scheme, websocket.url.hostname, websocket.url.port,
+        )
     except ValueError:
         return False
 
@@ -78,6 +78,7 @@ class VoiceConnection(connect):
 
 
 async def relay_browser(websocket, upstream):
+    frame_limit = WindowLimit(150, 1, max_keys=1)
     while True:
         message = await websocket.receive()
         if message["type"] == "websocket.disconnect":
@@ -85,6 +86,8 @@ async def relay_browser(websocket, upstream):
         frame = message.get("bytes")
         if frame is None or len(frame) != AUDIO_FRAME_BYTES:
             return 1003
+        if not frame_limit.take("audio"):
+            return 1008
         await upstream.send(frame)
 
 
@@ -117,7 +120,9 @@ async def watch_assignment(assignment_id, session_token, call_id):
 async def operator_audio(websocket: WebSocket, assignment_id: str):
     upstream = audio_upstream()
     token = os.getenv("IRIS_VOICE_TOKEN")
-    if (not service.enabled() or not upstream or not token or not ASSIGNMENT_ID.fullmatch(assignment_id)
+    peer = websocket.client.host if websocket.client else "unknown"
+    if (not audio_handshakes.take(peer) or not service.enabled() or not upstream or not token
+            or not ASSIGNMENT_ID.fullmatch(assignment_id)
             or not same_origin(websocket)):
         await websocket.close(code=1008)
         return
@@ -127,6 +132,14 @@ async def operator_audio(websocket: WebSocket, assignment_id: str):
         await websocket.close(code=1008)
         return
 
+    with audio_connections.slot(assignment_id) as available:
+        if not available:
+            await websocket.close(code=1013)
+            return
+        await proxy_audio(websocket, upstream, token, assignment_id, call_id, session_token)
+
+
+async def proxy_audio(websocket, upstream, token, assignment_id, call_id, session_token):
     await websocket.accept()
     close_code = 1013
     try:

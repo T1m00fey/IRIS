@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app import database
 from app.api.operations import event_payload, stream_events
+from app.auth import demo_enabled
 from app.core import crm, operations
 from app.core.contact_center import service
 from app.core.contact_center.models import AssignmentRecord, WorkforceRecord
@@ -76,7 +77,8 @@ def require_operator(credentials: Annotated[HTTPAuthorizationCredentials | None,
     supplied_digest = sha256(credentials.credentials.encode()).digest()
     employee_id = None
     for token, authorized_employee in tokens.items():
-        if (not token or not token.isascii() or any(character.isspace() for character in token)
+        if (not (1 if demo_enabled() else 32) <= len(token) <= 4096
+                or not token.isascii() or any(character.isspace() for character in token)
                 or not isinstance(authorized_employee, str) or not authorized_employee.strip()
                 or authorized_employee != authorized_employee.strip()):
             raise HTTPException(503, "Токены операторов не настроены")
@@ -91,6 +93,16 @@ def require_operator(credentials: Annotated[HTTPAuthorizationCredentials | None,
             if employee is not None:
                 return employee_id
     raise HTTPException(401, "Неверный токен оператора", headers={"WWW-Authenticate": "Bearer"})
+
+
+def operator_bearer_is_active(employee_id: str, request: Request) -> bool:
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.casefold() != "bearer":
+        return False
+    try:
+        return require_operator(HTTPAuthorizationCredentials(scheme=scheme, credentials=token)) == employee_id
+    except HTTPException:
+        return False
 
 
 Operator = Annotated[str, Depends(require_operator)]
@@ -487,4 +499,7 @@ def operator_event_payload(
 async def event_stream(
     request: Request, employee_id: Operator, last_event_id: Annotated[str | None, Header()] = None,
 ) -> StreamingResponse:
-    return await stream_events(request, last_event_id, partial(operator_events_after, employee_id))
+    return await stream_events(
+        request, last_event_id, partial(operator_events_after, employee_id),
+        partial(operator_bearer_is_active, employee_id), connection_key=f"operator:{employee_id}",
+    )

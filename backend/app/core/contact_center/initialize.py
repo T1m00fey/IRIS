@@ -1,4 +1,6 @@
 import argparse
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from sqlalchemy import inspect
@@ -30,6 +32,7 @@ SPECIALIZATION_QUEUES = {
 LEGACY_COLUMNS = {
     "calls": {
         "caller_phone_digest": "VARCHAR",
+        "identity_confirmed_at": "DATETIME",
         "asterisk_managed": "BOOLEAN NOT NULL DEFAULT 0",
     },
     "cc_workforce": {
@@ -59,7 +62,10 @@ def missing_schema(inspector) -> list[str]:
 
 
 def require_schema() -> None:
-    missing = missing_schema(inspect(engine))
+    inspector = inspect(engine)
+    missing = missing_schema(inspector)
+    if inspector.has_table("account_voice_pins"):
+        missing.append("удаление устаревшего хранилища проверки клиента")
     if missing:
         raise RuntimeError(
             "Схема IRIS требует миграции: " + ", ".join(missing)
@@ -82,6 +88,7 @@ def initialize() -> None:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         inspector = inspect(connection)
         names = set(inspector.get_table_names())
+        legacy_call_columns = {column["name"] for column in inspector.get_columns("calls")} if "calls" in names else set()
         for table, additions in LEGACY_COLUMNS.items():
             if table not in names:
                 continue
@@ -89,6 +96,19 @@ def initialize() -> None:
             for column, definition in additions.items():
                 if column not in columns:
                     connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+        if "calls" in names and "identity_confirmed_at" not in legacy_call_columns:
+            if "tickets" in names:
+                connection.exec_driver_sql(
+                    "UPDATE tickets SET customer_id = NULL, account_number = NULL WHERE call_id IN "
+                    "(SELECT id FROM calls WHERE status IN ('ringing', 'active') AND id GLOB 'call_*' AND length(id) = 69)"
+                )
+            connection.exec_driver_sql(
+                "UPDATE calls SET customer_id = NULL, account_number = NULL "
+                "WHERE status IN ('ringing', 'active') AND id GLOB 'call_*' AND length(id) = 69"
+            )
+        if "account_voice_pins" in names:
+            connection.exec_driver_sql("PRAGMA secure_delete=ON")
+            connection.exec_driver_sql("DROP TABLE account_voice_pins")
         Base.metadata.create_all(connection)
         for table in Base.metadata.sorted_tables:
             for index in table.indexes:
@@ -101,6 +121,11 @@ def initialize() -> None:
         with Session(bind=connection) as db:
             add_default_departments(db)
     enable_wal()
+    if DATABASE_PATH != ":memory:":
+        with closing(sqlite3.connect(DATABASE_PATH, isolation_level=None)) as connection:
+            busy, _, _ = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if busy:
+                raise RuntimeError("Остановите процессы, использующие SQLite, и очистите WAL перед запуском Core")
 
 
 if __name__ == "__main__":

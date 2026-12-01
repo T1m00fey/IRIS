@@ -2,7 +2,6 @@ from datetime import UTC, datetime
 from hashlib import sha256
 import os
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import APIKeyCookie
@@ -11,7 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.models import SessionRecord, UserRecord
+from app.core.contact_center.models import WorkforceRecord
+from app.core.operations_models import EmployeeRecord
 from app.database import SessionLocal, get_db
+from app.security import origin_matches
 
 
 Role = Literal["operator", "manager"]
@@ -47,19 +49,30 @@ def utc_now() -> datetime:
 def reject_cross_site_write(request: Request) -> None:
     if request.method in {"GET", "HEAD", "OPTIONS"}:
         return
+    if not same_browser_origin(request):
+        raise HTTPException(status_code=403, detail="Запрос должен исходить из IRIS")
+
+
+def same_browser_origin(request: Request) -> bool:
     origin = request.headers.get("origin")
     try:
-        same_host = origin is None or urlsplit(origin).netloc.casefold() == request.url.netloc.casefold()
+        return request.headers.get("sec-fetch-site") != "cross-site" and (
+            origin is None or origin_matches(origin, request.url.scheme, request.url.hostname, request.url.port)
+        )
     except ValueError:
-        same_host = False
-    if not same_host or request.headers.get("sec-fetch-site") == "cross-site":
-        raise HTTPException(status_code=403, detail="Запрос должен исходить из IRIS")
+        return False
+
+
+def is_operator_employee(db: Session, employee_id: str) -> bool:
+    employee = db.get(EmployeeRecord, employee_id)
+    workforce = db.get(WorkforceRecord, employee_id)
+    return employee is not None and (workforce is None or workforce.role == "operator")
 
 
 def find_session_user(db: Session, token: str | None) -> UserRecord | None:
     if not token or len(token) != 43:
         return None
-    return db.scalar(
+    user = db.scalar(
         select(UserRecord)
         .join(SessionRecord, SessionRecord.user_id == UserRecord.id)
         .where(
@@ -68,6 +81,11 @@ def find_session_user(db: Session, token: str | None) -> UserRecord | None:
             UserRecord.demo_only.in_([False, demo_enabled()]),
         )
     )
+    if user is None or user.role not in ("manager", "operator"):
+        return None
+    if user.role == "operator" and (user.employee_id is None or not is_operator_employee(db, user.employee_id)):
+        return None
+    return user
 
 
 def require_user(request: Request, db: Database, token: SessionToken) -> CurrentUser:
@@ -90,6 +108,8 @@ def require_operator(user: Annotated[CurrentUser, Depends(require_user)]) -> Cur
     return user
 
 
-def session_is_active(request: Request) -> bool:
+def session_is_active(request: Request, principal: CurrentUser) -> bool:
     with SessionLocal() as db:
-        return find_session_user(db, request.cookies.get(COOKIE_NAME)) is not None
+        user = find_session_user(db, request.cookies.get(COOKIE_NAME))
+        return (user is not None and user.id == principal.id and user.role == principal.role
+                and user.employee_id == principal.employee_id)

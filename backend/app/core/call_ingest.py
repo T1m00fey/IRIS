@@ -2,32 +2,33 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC
 from hashlib import sha256
-from hmac import digest
-import os
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, PositiveInt, StringConstraints, validate_call
-from sqlalchemy import select, text
+from pydantic import AwareDatetime, BaseModel, ConfigDict, PositiveInt, StringConstraints, validate_call
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.contact_center import service
-from app.core.crm import account_detail, caller_phone_digits, customer_for_caller_phone
-from app.core.crm_models import Account, Customer
-from app.core.crm_schemas import AccountDetail
+from app.core.crm import caller_phone_digits
+from app.core.crm_models import Customer
 from app.core.operations import OperationConflict, RecordNotFound, call_item, get_ticket, message_item, utc_now
 from app.core.operations_models import (
     CallMessageRecord, CallMessageSource, CallRecord, HandoffConfirmation, OperationEvent, TicketRecord,
 )
 from app.core.schemas import Call, CallMessage, CallOutcome, CallPhase, CallStatus, Department, Handoff, Ticket
-from app.database import SessionLocal
+from app.database import SessionLocal, caller_digest
 
 
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 FinalStatus = Literal[CallStatus.COMPLETED, CallStatus.ABANDONED, CallStatus.FAILED]
 LIVE_STATUSES = (CallStatus.RINGING, CallStatus.ACTIVE)
+MAX_TRANSCRIPT_MESSAGES = 2000
+MAX_SUMMARY_REVISIONS = 100
 
 
 class MessageInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     event_id: Identifier
     speaker: Literal["customer", "assistant", "operator"]
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
@@ -35,6 +36,8 @@ class MessageInput(BaseModel):
 
 
 class SummaryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     event_id: Identifier
     summary: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
 
@@ -59,13 +62,6 @@ def current_call(db: Session, record: CallRecord) -> Call:
     return call_item(record, customer.full_name if customer else None)
 
 
-def caller_digest(digits: str) -> str | None:
-    key = os.getenv("IRIS_VOICE_TOKEN")
-    if key and 7 <= len(digits) <= 15:
-        return digest(key.encode(), f"caller:{digits}".encode(), "sha256").hex()
-    return None
-
-
 @validate_call
 def start_call(provider_call_id: Identifier, caller_phone: str | None = None) -> Call:
     call_id = "call_" + sha256(provider_call_id.encode("utf-8")).hexdigest()
@@ -75,14 +71,8 @@ def start_call(provider_call_id: Identifier, caller_phone: str | None = None) ->
             timestamp = utc_now()
             digits = caller_phone_digits(caller_phone or "")
             phone_masked = f"*** {digits[-2:]}" if len(digits) >= 7 else None
-            customer = customer_for_caller_phone(db, digits)
-            customer_id = customer.id if customer else None
-            account_numbers = db.scalars(
-                select(Account.number).where(Account.customer_id == customer_id).limit(2),
-            ).all() if customer_id is not None else []
             record = CallRecord(
                 id=call_id, caller_phone_masked=phone_masked, caller_phone_digest=caller_digest(digits),
-                customer_id=customer_id, account_number=account_numbers[0] if len(account_numbers) == 1 else None,
                 asterisk_managed=provider_call_id.startswith("asterisk:") and provider_call_id != "asterisk:",
                 started_at=timestamp,
                 status=CallStatus.RINGING, outcome=CallOutcome.UNKNOWN,
@@ -110,57 +100,6 @@ def mark_connected(call_id: str) -> Call:
         return current_call(db, record)
 
 
-def identify_customer(call_id: str, account_id: str, apartment: str) -> bool:
-    with write_session() as db:
-        record = require_call(db, call_id)
-        account = db.get(Account, account_id)
-        apartment = apartment.strip()
-        if account is None or not apartment or account.apartment != apartment:
-            return False
-        if record.status != CallStatus.ACTIVE or record.handoff:
-            raise OperationConflict("Идентификация доступна во время звонка до сохранения обращения")
-        return attach_verified_account(db, record, account)
-
-
-def attach_verified_account(db: Session, record: CallRecord, account: Account) -> bool:
-    if record.customer_id is not None and record.customer_id != account.customer_id:
-        return False
-    if record.account_number == account.number:
-        return record.status == CallStatus.ACTIVE
-    if record.status != CallStatus.ACTIVE or record.handoff:
-        raise OperationConflict("Идентификация доступна во время звонка до сохранения обращения")
-    record.customer_id = account.customer_id
-    record.account_number = account.number
-    db.add(OperationEvent(
-        call_id=record.id, type="call.identified", created_at=utc_now(),
-        details="Счёт абонента подтверждён", resources=["calls", "customers", "dashboard", "workspace"],
-    ))
-    return True
-
-
-def revoke_identification(call_id: str) -> None:
-    with write_session() as db:
-        record = require_call(db, call_id)
-        if record.status == CallStatus.ACTIVE and record.customer_id is not None and not record.handoff:
-            record.customer_id = None
-            record.account_number = None
-            db.add(OperationEvent(
-                call_id=record.id, type="call.identification_revoked", created_at=utc_now(),
-                details="Привязка к клиенту снята", resources=["calls", "customers", "dashboard", "workspace"],
-            ))
-
-
-def get_account_details(call_id: str) -> AccountDetail:
-    with SessionLocal() as db:
-        record = require_call(db, call_id)
-        if record.status != CallStatus.ACTIVE or record.customer_id is None or record.account_number is None:
-            raise OperationConflict("Данные счёта доступны после привязки счёта к активному звонку")
-        account = db.get(Account, record.account_number)
-        if account is None or account.customer_id != record.customer_id:
-            raise OperationConflict("Лицевой счёт не привязан к звонку")
-        return account_detail(account)
-
-
 def append_message(call_id: str, message: MessageInput) -> CallMessage:
     with write_session() as db:
         record = require_call(db, call_id)
@@ -172,6 +111,10 @@ def append_message(call_id: str, message: MessageInput) -> CallMessage:
             return message_item(existing)
         if record.status != CallStatus.ACTIVE:
             raise OperationConflict("Реплика доступна только для активного звонка")
+        if db.scalar(select(func.count()).select_from(CallMessageSource).where(
+            CallMessageSource.call_id == call_id,
+        )) >= MAX_TRANSCRIPT_MESSAGES:
+            raise OperationConflict("Достигнут предел реплик для звонка")
         received_at = utc_now()
         spoken_at = message.created_at.astimezone(UTC).replace(tzinfo=None) if message.created_at else received_at
         row = CallMessageRecord(
@@ -201,6 +144,10 @@ def update_summary(call_id: str, change: SummaryInput) -> Call:
         if record.status != CallStatus.ACTIVE:
             raise OperationConflict("Сводку можно обновить только во время активного звонка")
 
+        if db.scalar(select(func.count()).select_from(VoiceReceipt).where(
+            VoiceReceipt.call_id == call_id, VoiceReceipt.operation == operation,
+        )) >= MAX_SUMMARY_REVISIONS:
+            raise OperationConflict("Достигнут предел изменений сводки для звонка")
         db.add(VoiceReceipt(
             call_id=call_id, operation=operation, event_id=change.event_id, payload_hash=payload_hash,
         ))

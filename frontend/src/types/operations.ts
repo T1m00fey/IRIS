@@ -45,6 +45,7 @@ export interface Handoff {
 export interface CallDetail extends Call {
   handoff: Handoff | null
   can_join: boolean
+  identity_confirmed?: boolean
   summary_reviewed_at: string | null
   transcript: { id: number; speaker: string; text: string; created_at: string }[]
   crm_checks: VerifiedFact[]

@@ -1,108 +1,160 @@
-import argparse
-import re
-from datetime import timedelta
-from getpass import getpass
-from secrets import compare_digest
-from typing import Literal
+import os
+from hmac import compare_digest, digest
+from typing import Annotated, Literal
 
-from sqlalchemy import select
+from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.auth.credentials import encode_password, verify_password
 from app.core import call_ingest
-from app.core.crm import caller_phone_digits, customer_for_caller_phone
-from app.core.crm_models import Account, AccountVoicePin
-from app.core.operations import utc_now
+from app.core.crm import caller_phone_digits
+from app.core.crm_models import Account, Address, Customer, Incident
+from app.core.operations import OperationConflict, utc_now
+from app.core.operations_models import CallRecord, OperationEvent, TicketRecord
 from app.core.schemas import CallStatus
-from app.database import SessionLocal
+from app.database import SessionLocal, normalize_text
 
 
-VerificationStatus = Literal["verified", "incorrect_pin", "verification_locked", "verification_unavailable"]
+LookupStatus = Literal["not_found", "needs_clarification", "matched"]
+SearchText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 
 
-def pin_accounts(db: Session, customer_id: str):
-    return db.execute(
-        select(Account, AccountVoicePin)
-        .join(AccountVoicePin, AccountVoicePin.account_number == Account.number)
-        .where(Account.customer_id == customer_id).limit(2)
-    ).all()
+class CustomerSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone: SearchText | None = None
+    full_name: SearchText | None = None
+    address: SearchText | None = None
+    apartment: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)] | None = None
+    account_number: call_ingest.Identifier | None = None
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        digits = caller_phone_digits(value)
+        if not 7 <= len(digits) <= 15:
+            raise ValueError("Недопустимый номер телефона")
+        return digits
 
 
-def given_name(full_name: str) -> str | None:
-    parts = full_name.split()
-    if not parts:
-        return None
-    if len(parts) == 3 and parts[2].casefold().endswith(("ич", "вна", "чна")):
-        # CRM also stores Russian names in surname–given name–patronymic order.
-        return parts[1]
-    return parts[0]
+class VoiceAccount(BaseModel):
+    tariff_name: str | None = None
+    service_outage: bool | None = None
 
 
-def lookup(phone: str) -> tuple[bool, bool, str | None]:
+def enabled_account_fields() -> set[str]:
+    fields = {value.strip() for value in os.getenv("IRIS_VOICE_ACCOUNT_FIELDS", "").split(",") if value.strip()}
+    if fields - {"tariff_name", "service_outage"}:
+        raise RuntimeError("Недопустимое поле в IRIS_VOICE_ACCOUNT_FIELDS")
+    return fields
+
+
+def call_context_token(call_id: str, voice_token: str) -> str:
+    return digest(voice_token.encode(), f"iris-voice-context:v1:{call_id}".encode(), "sha256").hex()
+
+
+def matches_call_context(call_id: str, supplied: str | None, voice_token: str) -> bool:
+    return bool(supplied and len(supplied) == 64 and supplied.isascii()
+                and compare_digest(supplied, call_context_token(call_id, voice_token)))
+
+
+def matching_accounts(db: Session, record: CallRecord, criteria: CustomerSearch):
+    query = (
+        select(Customer.id, Account.number).outerjoin(Account, Customer.id == Account.customer_id)
+        .outerjoin(Address, Address.id == Account.address_id)
+    )
+    if criteria.phone:
+        forms = [criteria.phone]
+        if len(criteria.phone) == 11 and criteria.phone.startswith("7"):
+            forms.append(criteria.phone[1:])
+        query = query.where(func.phone_digits(Customer.phone).in_(forms))
+    if criteria.full_name:
+        query = query.where(func.normalize_text(Customer.full_name) == normalize_text(criteria.full_name))
+    if criteria.address:
+        address = normalize_text(criteria.address)
+        query = query.where(or_(
+            func.normalize_text(Address.label) == address,
+            func.normalize_text(Address.label + ", кв. " + Account.apartment) == address,
+        ))
+    if criteria.apartment:
+        query = query.where(func.normalize_text(Account.apartment) == normalize_text(criteria.apartment))
+    if criteria.account_number:
+        query = query.where(Account.number == criteria.account_number)
+    if not (criteria.phone or criteria.full_name or criteria.address or criteria.account_number):
+        if not record.caller_phone_digest:
+            return []
+        query = query.where(func.iris_caller_digest(Customer.phone) == record.caller_phone_digest)
+    return db.execute(query.limit(2)).all()
+
+
+def search(call_id: str, criteria: CustomerSearch) -> LookupStatus:
     with SessionLocal() as db:
-        customer = customer_for_caller_phone(db, caller_phone_digits(phone))
-        if customer is None:
-            return False, False, None
-        return True, len(pin_accounts(db, customer.id)) == 1, given_name(customer.full_name)
+        record = call_ingest.require_call(db, call_id)
+        if record.status != CallStatus.ACTIVE:
+            raise OperationConflict("Поиск доступен только во время активного звонка")
+        matches = matching_accounts(db, record, criteria)
+        if len(matches) > 1:
+            return "needs_clarification"
+        return "matched" if matches else "not_found"
 
 
-def verify(call_id: str, phone: str, pin: str) -> VerificationStatus:
-    with call_ingest.write_session() as db:
-        call = call_ingest.require_call(db, call_id)
-        digits = caller_phone_digits(phone)
-        forms = [digits]
-        if len(digits) == 11 and digits.startswith("7"):
-            forms.append(digits[1:])  # In-flight calls may still have the pre-migration digest.
-        if call.status != CallStatus.ACTIVE or not call.caller_phone_digest or not any(
-            supplied and compare_digest(supplied, call.caller_phone_digest)
-            for supplied in map(call_ingest.caller_digest, forms)
-        ):
-            return "verification_unavailable"
-        customer = customer_for_caller_phone(db, digits)
-        if customer is None:
-            return "verification_unavailable"
-        matches = pin_accounts(db, customer.id)
-        if len(matches) != 1:
-            return "verification_unavailable"
-        account, access = matches[0]
-        now = utc_now()
-        if access.locked_until and access.locked_until > now:
-            return "verification_locked"
-        if not verify_password(pin, access.password_hash):
-            access.failures += 1
-            if access.failures >= 3:
-                access.failures = 0
-                access.locked_until = now + timedelta(minutes=15)
-                return "verification_locked"
-            return "incorrect_pin"
-        if not call_ingest.attach_verified_account(db, call, account):
-            return "verification_unavailable"
-        access.failures = 0
-        access.locked_until = None
-        return "verified"
+def confirm(db: Session, call_id: str, account_number: str, user_id: str) -> None:
+    record = call_ingest.require_call(db, call_id)
+    account = db.get(Account, account_number)
+    if (record.status != CallStatus.ACTIVE or account is None
+            or record.account_number not in (None, account.number)
+            or record.customer_id not in (None, account.customer_id)):
+        raise OperationConflict("Подтверждение счёта недоступно")
+    if record.identity_confirmed_at is not None:
+        return
+    record.customer_id = account.customer_id
+    record.account_number = account.number
+    record.identity_confirmed_at = utc_now()
+    for ticket in db.scalars(select(TicketRecord).where(
+        TicketRecord.call_id == call_id, TicketRecord.customer_id.is_(None), TicketRecord.account_number.is_(None),
+    )):
+        ticket.customer_id = account.customer_id
+        ticket.account_number = account.number
+    db.add(OperationEvent(
+        call_id=call_id, type="call.identified", created_at=record.identity_confirmed_at,
+        details=f"Личность подтвердил сотрудник {user_id}", resources=["calls", "customers", "tickets", "workspace"],
+    ))
 
 
-def enroll(account_number: str, pin: str) -> None:
-    if not re.fullmatch(r"[0-9]{6}", pin):
-        raise ValueError("PIN должен содержать шесть цифр")
-    password_hash = encode_password(pin)
-    with call_ingest.write_session() as db:
-        if db.get(Account, account_number) is None:
-            raise ValueError("Лицевой счёт не найден")
-        access = db.get(AccountVoicePin, account_number)
-        if access is None:
-            db.add(AccountVoicePin(account_number=account_number, password_hash=password_hash))
-        else:
-            access.password_hash = password_hash
-            access.failures = 0
-            access.locked_until = None
+def revoke(db: Session, call_id: str, user_id: str) -> None:
+    record = call_ingest.require_call(db, call_id)
+    if record.status != CallStatus.ACTIVE or record.identity_confirmed_at is None:
+        raise OperationConflict("Отзыв подтверждения недоступен")
+    for ticket in db.scalars(select(TicketRecord).where(
+        TicketRecord.call_id == call_id, TicketRecord.customer_id == record.customer_id,
+        TicketRecord.account_number == record.account_number,
+    )):
+        ticket.customer_id = None
+        ticket.account_number = None
+    record.identity_confirmed_at = None
+    record.customer_id = None
+    record.account_number = None
+    db.add(OperationEvent(
+        call_id=call_id, type="call.identification_revoked", created_at=utc_now(),
+        details=f"Сотрудник {user_id} отозвал подтверждение личности",
+        resources=["calls", "customers", "tickets", "workspace"],
+    ))
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Настроить PIN голосовой проверки для счёта CRM")
-    parser.add_argument("account_number")
-    args = parser.parse_args()
-    try:
-        enroll(args.account_number, getpass("PIN (6 цифр): "))
-    except ValueError as error:
-        parser.exit(1, f"{error}\n")
+def account_for_voice(call_id: str) -> VoiceAccount:
+    fields = enabled_account_fields()
+    with SessionLocal() as db:
+        record = call_ingest.require_call(db, call_id)
+        if not fields or record.status != CallStatus.ACTIVE or record.identity_confirmed_at is None:
+            raise OperationConflict("Данные счёта недоступны в Voice")
+        account = db.get(Account, record.account_number)
+        if account is None or account.customer_id != record.customer_id:
+            raise OperationConflict("Данные счёта недоступны в Voice")
+        return VoiceAccount(
+            tariff_name=account.tariff.name if "tariff_name" in fields else None,
+            service_outage=db.scalar(select(Incident.id).where(
+                Incident.address_id == account.address_id, Incident.status.in_(("open", "investigating")),
+            ).limit(1)) is not None if "service_outage" in fields else None,
+        )

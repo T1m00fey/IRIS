@@ -3,8 +3,9 @@ import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
-from fastapi.responses import RedirectResponse
+from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
@@ -23,10 +24,13 @@ from app.core.contact_center import service
 from app.core.contact_center.initialize import add_default_departments, initialize, require_schema
 from app.core.crm_seed import seed_crm
 from app.core.operations_seed import seed_operations
+from app.core.voice_identity import enabled_account_fields
 from app.database import DATABASE_PATH, SessionLocal
+from app.security import AccessLogFilter, SecurityMiddleware
 
 
 logger = logging.getLogger(__name__)
+logging.getLogger("uvicorn.access").addFilter(AccessLogFilter())
 
 
 def dispatch_pending_calls() -> None:
@@ -46,6 +50,7 @@ async def run_dispatcher() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if service.enabled():
+        enabled_account_fields()
         service.timeout("IRIS_ASSIGNMENT_TIMEOUT_SECONDS", 15)
         service.timeout("IRIS_CONNECTION_TIMEOUT_SECONDS", 30)
     new_database = DATABASE_PATH == ":memory:" or not Path(DATABASE_PATH).exists()
@@ -75,7 +80,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="IRIS API",
-    version="0.2.1",
+    version="0.3.0",
     description=(
         "Единый API CRM и Contact Center Core. Кабинеты используют сессию IRIS и SSE. "
         "Сервисные вызовы Voice используют отдельный Bearer-токен."
@@ -86,6 +91,14 @@ app = FastAPI(
     swagger_ui_oauth2_redirect_url="/api/docs/oauth2-redirect",
     lifespan=lifespan,
 )
+app.add_middleware(SecurityMiddleware)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, _error: RequestValidationError) -> JSONResponse:
+    return JSONResponse({"detail": "Недопустимые данные запроса"}, status_code=422)
+
+
 manager_access = {
     "dependencies": [Depends(require_manager)],
     "responses": {

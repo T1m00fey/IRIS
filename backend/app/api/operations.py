@@ -1,17 +1,21 @@
 import asyncio
 import json
 from collections.abc import Callable
+from functools import partial
 from time import monotonic
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.auth import session_is_active
+from app.auth import CurrentUser, require_manager, same_browser_origin, session_is_active
 from app.core import operations as core
+from app.core import voice_identity
+from app.core.call_ingest import Identifier
 from app.core.contact_center import service
 from app.core.contact_center.models import WorkforceRecord
 from app.core.contact_center.schemas import SpecializationsUpdate
@@ -21,12 +25,21 @@ from app.core.schemas import (
     Employee, EmployeeUpdate, JoinCredentials, Ticket, TicketList, TicketPriority, TicketStatus, TicketUpdate,
 )
 from app.database import SessionLocal, get_db
+from app.security import ConnectionLimit
 
 
 router = APIRouter(prefix="/api/v1", tags=["Операции"])
 Database = Annotated[Session, Depends(get_db)]
 PageSize = Annotated[int, Query(ge=1, le=100)]
 PageOffset = Annotated[int, Query(ge=0)]
+Manager = Annotated[CurrentUser, Depends(require_manager)]
+event_connections = ConnectionLimit(4, 64)
+
+
+class IdentityConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_number: Identifier
 
 
 @router.get("/calls", response_model=CallList)
@@ -83,6 +96,28 @@ def confirm_summary(call_id: str, db: Database) -> CallDetail:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except core.OperationConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@router.post("/calls/{call_id}/confirm-identity", status_code=204)
+def confirm_identity(call_id: Identifier, change: IdentityConfirmation, manager: Manager) -> None:
+    try:
+        with service.transaction() as db:
+            voice_identity.confirm(db, call_id, change.account_number, manager.id)
+    except core.RecordNotFound as error:
+        raise HTTPException(404, str(error)) from error
+    except core.OperationConflict as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@router.delete("/calls/{call_id}/confirm-identity", status_code=204)
+def revoke_identity(call_id: Identifier, manager: Manager) -> None:
+    try:
+        with service.transaction() as db:
+            voice_identity.revoke(db, call_id, manager.id)
+    except core.RecordNotFound as error:
+        raise HTTPException(404, str(error)) from error
+    except core.OperationConflict as error:
+        raise HTTPException(409, str(error)) from error
 
 
 @router.get("/tickets", response_model=TicketList)
@@ -175,18 +210,21 @@ def events_after(last_id: int) -> list[tuple[int, str | None]]:
     "/events", response_class=StreamingResponse,
     responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}},
 )
-async def event_stream(request: Request, last_event_id: Annotated[str | None, Header()] = None):
-    return await stream_events(request, last_event_id, events_after, session_is_active)
+async def event_stream(request: Request, manager: Manager, last_event_id: Annotated[str | None, Header()] = None):
+    return await stream_events(request, last_event_id, events_after, partial(session_is_active, principal=manager),
+                               connection_key=manager.id)
 
 
 async def stream_events(
     request: Request, last_event_id: str | None,
     load_events: Callable[[int], list[tuple[int, str | None]]],
-    authorized: Callable[[Request], bool] | None = None,
+    authorized: Callable[[Request], bool], *, connection_key: str,
 ) -> StreamingResponse:
+    if not same_browser_origin(request):
+        raise HTTPException(403, "Запрос должен исходить из IRIS")
     latest = await run_in_threadpool(latest_event_id)
     try:
-        cursor = min(max(0, int(last_event_id)), latest) if last_event_id else latest
+        cursor = min(max(0, int(last_event_id)), latest) if last_event_id and len(last_event_id) <= 19 else latest
     except ValueError:
         cursor = latest
 
@@ -194,8 +232,9 @@ async def stream_events(
         nonlocal cursor
         yield "retry: 2000\n\n"
         last_send = monotonic()
-        while not await request.is_disconnected():
-            if authorized is not None and not await run_in_threadpool(authorized, request):
+        deadline = monotonic() + 300
+        while monotonic() < deadline and not await request.is_disconnected():
+            if not await run_in_threadpool(authorized, request):
                 return
             events = await run_in_threadpool(load_events, cursor)
             for cursor, payload in events:
@@ -207,7 +246,21 @@ async def stream_events(
                 last_send = monotonic()
             await asyncio.sleep(1)
 
-    return StreamingResponse(
-        stream(), media_type="text/event-stream",
+    return EventStreamResponse(
+        stream(), connection_key=connection_key, media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+class EventStreamResponse(StreamingResponse):
+    def __init__(self, content, *, connection_key: str, **kwargs):
+        super().__init__(content, **kwargs)
+        self.connection_key = connection_key
+
+    async def __call__(self, scope, receive, send):
+        with event_connections.slot(self.connection_key) as available:
+            if not available:
+                response = JSONResponse({"detail": "Лимит потоков событий исчерпан"}, 429, headers={"Retry-After": "5"})
+                await response(scope, receive, send)
+                return
+            await super().__call__(scope, receive, send)

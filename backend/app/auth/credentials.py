@@ -25,8 +25,13 @@ def encode_password(password: str) -> str:
 
 
 def verify_password(password: str, stored: str) -> bool:
-    salt, expected = stored.split(":", 1)
-    return compare_digest(derive_password(password, salt), expected)
+    salt, separator, expected = stored.partition(":")
+    if separator and len(salt) == 32 and len(expected) == 64 and all(
+        character in "0123456789abcdef" for character in salt + expected
+    ):
+        return compare_digest(derive_password(password, salt), expected)
+    derive_password(password, DUMMY_HASH[:32])
+    return False
 
 
 def seed_auth(db: Session) -> None:
