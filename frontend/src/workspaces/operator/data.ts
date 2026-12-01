@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { Account } from '../../features/crm/types'
@@ -16,12 +17,16 @@ export interface OperatorWorkspace {
   history: Call[]
   tickets: Ticket[]
   waiting_calls: number
+  open_tickets: number
 }
 export interface PersonalAnalytics {
   from_date: string; to_date: string
   accepted_calls: number; resolved_tickets: number
   average_duration_seconds: number | null; line_seconds: number | null
   daily: { date: string; accepted_calls: number; resolved_tickets: number }[]
+  outcomes: { outcome: Call['outcome'] | 'resolved'; count: number }[]
+  topics: { title: string; count: number }[]
+  recent_calls: { id: string; caller_phone_masked: string | null; ended_at: string; outcome: Call['outcome'] }[]
 }
 export const workspaceKey = ['operator', 'workspace']
 export function historyCallerName(call: Call) {
@@ -35,5 +40,19 @@ export function usePersonalAnalytics(from: string, to: string) {
   return useQuery({ queryKey: ['operator', 'analytics', from, to], queryFn: ({ signal }) => api<PersonalAnalytics>('/api/v1/operator/analytics?from_date=' + from + '&to_date=' + to, { signal }), enabled: Boolean(from && to && from <= to) })
 }
 export function moscowDay(daysAgo = 0) {
-  return new Intl.DateTimeFormat('sv-SE', {timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit'}).format(Date.now() - daysAgo * 86400000)
+  return new Date(Date.now() + 3 * 3_600_000 - daysAgo * 86_400_000).toISOString().slice(0, 10)
+}
+
+export function useMoscowDay() {
+  const [day, setDay] = useState(() => moscowDay())
+  useEffect(() => {
+    const update = () => setDay(moscowDay())
+    const timer = window.setInterval(update, 30_000)
+    window.addEventListener('focus', update)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', update)
+    }
+  }, [])
+  return day
 }

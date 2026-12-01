@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import { ArrowUpRight, Bell, CalendarDays, CircleAlert, Clock3, Headset, ListChecks, ListOrdered, PhoneIncoming, TicketCheck, Wifi, type LucideIcon } from 'lucide-react'
 import { Link } from 'react-router'
@@ -12,7 +12,7 @@ import { departments, employeeStatuses, employeeTones, outcomes, priorities, tic
 import type { CustomerDetail, Incident } from '../../features/crm/types'
 import { formatDate, formatDuration, formatNumber } from '../../lib/format'
 import type { Call, Ticket } from '../../types/operations'
-import { historyCallerName, moscowDay, useOperatorWorkspace, usePersonalAnalytics, type OperatorWorkspace } from './data'
+import { historyCallerName, useMoscowDay, useOperatorWorkspace, usePersonalAnalytics, type OperatorWorkspace } from './data'
 import styles from './OperatorHome.module.css'
 
 type HomeTicket = Ticket & { queued_at?: string }
@@ -20,31 +20,11 @@ type FinishedCall = Call & { ended_at: string }
 
 const dayFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'full', timeZone: 'Europe/Moscow' })
 const countDelta = new Intl.NumberFormat('ru-RU', { signDisplay: 'exceptZero' })
-const workspaceTicketLimit = 20
 const ticketLimit = 6
 const callLimit = 4
 
-function useToday() {
-  const [today, setToday] = useState(() => moscowDay())
-  useEffect(() => {
-    const update = () => setToday(moscowDay())
-    const interval = window.setInterval(update, 30_000)
-    window.addEventListener('focus', update)
-    return () => {
-      window.clearInterval(interval)
-      window.removeEventListener('focus', update)
-    }
-  }, [])
-  return today
-}
-
 function ticketUpdatedAt(ticket: HomeTicket) {
   return ticket.closed_at ?? ticket.started_at ?? ticket.queued_at ?? ticket.created_at
-}
-
-function openTicketCount(total: number, open: number) {
-  if (total < workspaceTicketLimit) return formatNumber(open)
-  return open ? '≥ ' + formatNumber(open) : undefined
 }
 
 function Metric({ label, value, icon: Icon, change }: { label: string; value?: string; icon: LucideIcon; change?: string }) {
@@ -216,9 +196,9 @@ function NetworkIncidents({ records }: { records: (Call | Ticket)[] }) {
 
 export function OperatorHome() {
   const user = useUser()
-  const today = useToday()
+  const today = useMoscowDay()
   const date = new Date(today + 'T00:00:00+03:00')
-  const yesterday = new Date(date.getTime() - 1).toISOString().slice(0, 10)
+  const yesterday = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10)
   const workspace = useOperatorWorkspace()
   const analytics = usePersonalAnalytics(today, today)
   const previous = usePersonalAnalytics(yesterday, yesterday).data
@@ -232,7 +212,7 @@ export function OperatorHome() {
     .slice(0, callLimit)
   const activeTickets = tickets.filter(ticket => ticket.status !== 'closed')
   const urgentTickets = activeTickets.filter(ticket => ticket.priority === 'high')
-  const unresolved = data ? openTicketCount(tickets.length, activeTickets.length) : undefined
+  const unresolved = data?.open_tickets == null ? undefined : formatNumber(data.open_tickets)
   const { accepted_calls, resolved_tickets, line_seconds } = analytics.data ?? {}
 
   return <>

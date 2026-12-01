@@ -187,7 +187,7 @@ class JoinCredentials(BaseModel):
 
 
 class DepartmentCount(BaseModel):
-    department: Department
+    department: Department | str
     count: int
 
 

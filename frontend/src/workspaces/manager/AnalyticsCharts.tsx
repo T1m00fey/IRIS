@@ -122,7 +122,7 @@ export function OutcomeChart({ values }: { values: CompanyReport['outcomes'] }) 
             strokeDasharray={(portion - gap) + ' ' + (100 - portion + gap)} strokeDashoffset={-start} />
         })}
       </svg>
-      <div className="analytics-donut-total"><strong>{formatNumber(total)}</strong><span>звонков</span></div>
+      <div className="analytics-donut-total"><strong>{formatNumber(total)}</strong><span>звонков завершено</span></div>
     </div>
     <ul className="analytics-outcome-list">
       {rows.map(row => <li key={row.outcome}>

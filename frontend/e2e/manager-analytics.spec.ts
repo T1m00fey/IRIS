@@ -41,6 +41,9 @@ async function mockAnalytics(page: Page) {
       total_tickets: from === '2026-04-12' ? person ? person.id === 'employee_0' ? 2 : 0 : department ? 3 : 4 : 0,
       resolved_tickets: total ? person ? 7 : 34 : 0, average_answer_seconds: total ? prior ? 33 : 28 : null,
       average_duration_seconds: total ? 183 : null, average_wait_seconds: total ? 47 : null, departments, daily,
+      ticket_processing: from === '2026-04-12' && (!person || person.id === 'employee_0')
+        ? { queued: person ? 0 : department ? 1 : 2, in_progress: 1, closed: 1, average_seconds: 720 }
+        : { queued: 0, in_progress: 0, closed: 0, average_seconds: null },
       by_department: departments.filter(item => !department || department === item.code).map((item, index) => ({
         department: item.code, name: item.name, total_calls: Math.round(total * (department ? 1 : [.55, .27, .18][index])),
         total_tickets: total ? [3, 1, 0][index] : 0, resolved_tickets: total ? [2, 1, 0][index] : 0,
@@ -52,18 +55,6 @@ async function mockAnalytics(page: Page) {
       ],
     } })
   })
-  await page.route('**/api/v1/tickets?*', route => {
-    const rows = [
-      { id: 'closed', department: 'technical_support', status: 'closed', assigned_employee_id: 'employee_0', started_at: '2026-04-18T08:00:00Z', closed_at: '2026-04-18T08:12:00Z' },
-      { id: 'active', department: 'technical_support', status: 'in_progress', assigned_employee_id: 'employee_0' },
-      { id: 'queued', department: 'technical_support', status: 'queued' },
-      { id: 'other', department: 'billing', status: 'queued' },
-    ].map(row => ({ ...row, created_at: '2026-04-17T21:15:00Z' }))
-    const newer = Array.from({ length: 99 }, (_, index) => ({ id: 'future_' + index, created_at: '2026-04-18T21:00:00Z' }))
-    const all = [...newer, ...rows, { id: 'older', created_at: '2026-04-11T20:59:59Z' }]
-    const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
-    return route.fulfill({ json: { total: all.length, items: all.slice(offset, offset + 100) } })
-  })
 }
 
 test.beforeEach(async ({ page, context }) => {
@@ -72,14 +63,14 @@ test.beforeEach(async ({ page, context }) => {
   await mockAnalytics(page)
 })
 
-test('dashboard uses report totals and displays ticket statuses across pages', async ({ page }) => {
+test('dashboard uses report totals and ticket statuses from the same response', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.setViewportSize({ width: 1672, height: 941 })
   await page.goto('/analytics')
   const metrics = page.locator('.analytics-kpis')
   await expect(metrics.getByText('2 139', { exact: true })).toBeVisible()
-  await expect(metrics.getByText('−15,2 %', { exact: true })).toBeVisible()
+  await expect(metrics.getByText('−15,2 %', { exact: true })).toHaveCount(0)
   const table = page.getByRole('table').first()
   await expect(table.getByRole('row')).toHaveCount(5)
   const processing = page.getByRole('heading', { name: 'Обработка обращений' }).locator('..').locator('..')
@@ -105,6 +96,9 @@ test('dashboard uses report totals and displays ticket statuses across pages', a
   await expect(table.getByRole('row')).toHaveCount(2)
   await expect(table.getByRole('rowheader')).toHaveText('АОАлександра Орлова')
   await expect(processing.locator('dd')).toHaveText(['2', '1', '1', '0', '12 мин 0 с'])
+  await page.getByLabel('Период', { exact: true }).selectOption('custom')
+  await page.getByLabel('По', { exact: true }).fill('2026-04-17')
+  await expect(metrics.getByText('−15,2 %', { exact: true })).toBeVisible()
   expect(errors).toEqual([])
 })
 
@@ -132,6 +126,6 @@ test('one call, empty periods and narrow viewports stay readable', async ({ page
   await expect(page.getByText('За выбранный период звонков нет')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Результаты звонков' })).toBeVisible()
   await page.getByLabel('С', { exact: true }).fill('2026-01-08')
-  await expect(page.getByText('Укажите корректный период от 1 до 366 дней')).toBeVisible()
+  await expect(page.getByText('Укажите корректный период от 1 до 366 дней с окончанием не позднее сегодня')).toBeVisible()
   await expect(page.getByLabel('Отдел', { exact: true })).toBeEnabled()
 })
