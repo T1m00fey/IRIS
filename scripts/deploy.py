@@ -14,7 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 SERVICES = ("backend", "frontend", "voice")
@@ -185,7 +185,12 @@ def ensure_images(root, version):
 
 def start(root, version):
     ensure_images(root, version)
-    compose(root, version, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90")
+    try:
+        compose(root, version, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90")
+    except subprocess.CalledProcessError:
+        with suppress(subprocess.CalledProcessError):
+            compose(root, version, "logs", "--no-color", "--tail", "60")
+        raise
 
 
 def backup(root):
