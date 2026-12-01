@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "organization": {
+    "code": "example-isp",
+    "name": "Северная сеть · учебный профиль",
+    "locale": "ru-RU",
+    "timezone": "Europe/Moscow",
+    "currency": "RUB",
+    "phone_region": "RU"
+  },
+  "departments": [
+    {
+      "code": "sales",
+      "name": "Подключения",
+      "skills": [
+        "connections"
+      ]
+    },
+    {
+      "code": "support",
+      "name": "Техническая поддержка",
+      "skills": [
+        "network"
+      ]
+    },
+    {
+      "code": "billing",
+      "name": "Расчёты",
+      "skills": [
+        "payments"
+      ]
+    }
+  ],
+  "categories": [
+    {
+      "code": "new_connection",
+      "name": "Подключение",
+      "department": "sales",
+      "priority": "normal",
+      "required_skills": [
+        "connections"
+      ],
+      "first_response_seconds": 300
+    },
+    {
+      "code": "internet_outage",
+      "name": "Сбой доступа",
+      "department": "support",
+      "priority": "high",
+      "required_skills": [
+        "network"
+      ],
+      "first_response_seconds": 120
+    },
+    {
+      "code": "payment_question",
+      "name": "Вопрос по оплате",
+      "department": "billing",
+      "priority": "normal",
+      "required_skills": [
+        "payments"
+      ],
+      "first_response_seconds": 300
+    }
+  ],
+  "routing": {
+    "fallback_department": "support",
+    "assignment_timeout_seconds": 15,
+    "connection_timeout_seconds": 30
+  },
+  "voice": {
+    "greeting": "Здравствуйте! Вы позвонили в Северную сеть. Чем могу помочь?",
+    "handoff_message": "Соединяю со специалистом.",
+    "confirmation_prompt": "Верно ли я записал причину обращения?"
+  },
+  "catalog": {
+    "segments": [
+      "apartment",
+      "house"
+    ],
+    "catalog_max_age_days": 30,
+    "coverage_max_age_days": 7
+  },
+  "adapters": {
+    "crm": "mock",
+    "billing": "mock",
+    "telephony": "mock",
+    "catalog": "mock",
+    "incidents": "mock",
+    "helpdesk": "mock"
+  }
+}
