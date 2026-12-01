@@ -1,0 +1,14 @@
+route:
+  receiver: iris-ops
+  group_by: [alertname, instance]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: iris-ops
+    webhook_configs:
+      - url_file: ../local/webhook-url.txt
+        send_resolved: true
+        http_config:
+          follow_redirects: false
