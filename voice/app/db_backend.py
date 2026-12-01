@@ -244,10 +244,13 @@ class Database:
             now = datetime.now(timezone.utc).isoformat()
             result = db.execute('UPDATE iris_requests SET status=?, updated_at=? WHERE id=? AND status=?',
                                 (new, now, ticket_id, old))
-            if result.rowcount and new in ('queued', 'in_progress', 'closed'):
+            if not result.rowcount:
+                return db.execute('SELECT 1 FROM iris_requests WHERE id=? AND status=?',
+                                  (ticket_id, new)).fetchone() is not None
+            if new in ('queued', 'in_progress', 'closed'):
                 legacy = 'new' if new == 'queued' else new
                 db.execute('UPDATE support_tickets SET status=? WHERE id=?', (legacy, ticket_id))
-        return result.rowcount == 1
+        return True
 
 
 def create_backend(path, catalog_path=None, coverage_path=None):

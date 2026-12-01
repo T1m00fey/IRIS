@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from collections.abc import Callable
 from time import monotonic
 from typing import Annotated, Literal
@@ -7,6 +8,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -23,6 +25,7 @@ from app.core.schemas import (
 from app.database import SessionLocal, get_db
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["Операции"])
 Database = Annotated[Session, Depends(get_db)]
 PageSize = Annotated[int, Query(ge=1, le=100)]
@@ -185,6 +188,7 @@ async def stream_events(
     authorized: Callable[[Request], bool] | None = None,
 ) -> StreamingResponse:
     latest = await run_in_threadpool(latest_event_id)
+    last_event_id = last_event_id or request.query_params.get("cursor")
     try:
         cursor = min(max(0, int(last_event_id)), latest) if last_event_id else latest
     except ValueError:
@@ -195,17 +199,22 @@ async def stream_events(
         yield "retry: 2000\n\n"
         last_send = monotonic()
         while not await request.is_disconnected():
-            if authorized is not None and not await run_in_threadpool(authorized, request):
+            try:
+                if authorized is not None and not await run_in_threadpool(authorized, request):
+                    return
+                events = await run_in_threadpool(load_events, cursor)
+            except OperationalError:
+                logger.warning("SSE closed because Core storage is temporarily unavailable")
                 return
-            events = await run_in_threadpool(load_events, cursor)
             for cursor, payload in events:
                 if payload is not None:
                     yield f"id: {cursor}\nevent: change\ndata: {payload}\n\n"
                     last_send = monotonic()
             if monotonic() - last_send >= 15:
-                yield ": heartbeat\n\n"
+                yield "event: heartbeat\ndata: {}\n\n"
                 last_send = monotonic()
-            await asyncio.sleep(1)
+            if len(events) < 100:
+                await asyncio.sleep(1)
 
     return StreamingResponse(
         stream(), media_type="text/event-stream",

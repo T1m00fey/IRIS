@@ -2,9 +2,10 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from time import monotonic
 
-from fastapi import Depends, FastAPI
-from fastapi.responses import RedirectResponse
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
@@ -34,12 +35,13 @@ def dispatch_pending_calls() -> None:
         service.dispatch(db)
 
 
-async def run_dispatcher() -> None:
+async def run_dispatcher(app: FastAPI) -> None:
     while True:
         try:
             await asyncio.to_thread(dispatch_pending_calls)
-        except OperationalError:
-            logger.exception("Не удалось обновить назначения Contact Center")
+            app.state.dispatch_ok = monotonic()
+        except Exception as error:
+            logger.error("Contact Center dispatcher failed: %s", type(error).__name__)
         await asyncio.sleep(1)
 
 
@@ -63,7 +65,8 @@ async def lifespan(app: FastAPI):
     if service.enabled():
         with service.transaction() as session:
             service.release_legacy_wrap_up(session)
-    dispatcher = asyncio.create_task(run_dispatcher()) if service.enabled() else None
+    app.state.dispatch_ok = monotonic()
+    dispatcher = asyncio.create_task(run_dispatcher(app)) if service.enabled() else None
     try:
         yield
     finally:
@@ -105,11 +108,33 @@ if service.enabled():
     app.include_router(voice_router)
 
 
-@app.get("/health", tags=["system"])
-def health() -> dict[str, str]:
-    with SessionLocal() as session:
-        session.execute(text("SELECT 1"))
+@app.exception_handler(OperationalError)
+async def database_unavailable(request: Request, error: OperationalError):
+    logger.warning("Core database unavailable: %s", type(error.orig).__name__)
+    return JSONResponse({"detail": "Хранилище IRIS временно недоступно"}, status_code=503,
+                        headers={"Retry-After": "2", "Cache-Control": "no-store"})
+
+
+@app.get("/health/live", tags=["system"])
+async def liveness():
     return {"status": "ok"}
+
+
+@app.get("/health", tags=["system"], responses={503: {"description": "Core temporarily unavailable"}})
+@app.get("/health/ready", tags=["system"], responses={503: {"description": "Core temporarily unavailable"}})
+def health(request: Request):
+    checks = {"database": "ok", "dispatcher": "disabled"}
+    try:
+        with SessionLocal() as session:
+            session.execute(text("SELECT 1"))
+    except OperationalError:
+        checks["database"] = "unavailable"
+    if service.enabled():
+        last_success = getattr(request.app.state, "dispatch_ok", float("-inf"))
+        checks["dispatcher"] = "ok" if monotonic() - last_success < 10 else "unavailable"
+    ready = "unavailable" not in checks.values()
+    return JSONResponse({"status": "ok" if ready else "unavailable", "checks": checks},
+                        status_code=200 if ready else 503, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/docs", include_in_schema=False)
