@@ -129,6 +129,10 @@ test('operator receives an SSE offer and controls the live call while reading hi
     await banner.getByRole('button', { name: 'Открыть текущий звонок' }).click()
     await expect(page).toHaveURL(new RegExp(second.split('/').at(-1) + '$'))
     await expect(page.getByRole('heading', { name: 'Сводка ИИ' })).toBeVisible()
+    const contextPanel = page.getByRole('region', { name: 'Контекст звонка' })
+    await contextPanel.getByRole('button', { name: 'История' }).click()
+    await expect(contextPanel.getByRole('link', { name: 'Пропал интернет на всех устройствах' })).toBeVisible()
+    await contextPanel.getByRole('button', { name: 'Контекст' }).click()
     await capture(page, 'operator-workspace-connected')
     const connectedRow = activeCalls.getByRole('row').filter({ hasText: 'Анна Петрова' })
     await expect(connectedRow.getByText('Разговор с оператором')).toBeVisible()
@@ -148,27 +152,54 @@ test('operator receives an SSE offer and controls the live call while reading hi
   }
 })
 
-test('operator sees the caller and account resolved by phone without a PIN', async ({ page, context }) => {
+test('queue and offer preview show context before revealing the customer card on acceptance', async ({ page, context }) => {
   const login = await context.request.post('/api/v1/auth/login', { data: { username: 'operator', password: 'iris-operator' } })
   expect(login.ok()).toBeTruthy()
   const call = await voice(context.request, '/calls', {
     provider_call_id: 'iris-caller-qa-' + randomUUID(), caller_phone: '+70000000042',
   }) as { id: string }
   const path = '/calls/' + call.id
-  await page.route('**/api/v1/operator/customers/*', route => route.abort())
+  const status = (value: 'paused' | 'available') => context.request.patch('/api/v1/operator/status', { data: { status: value } })
+  expect((await status('paused')).ok()).toBeTruthy()
   await voice(context.request, path + '/connected')
+  const confirmation = await voice(context.request, path + '/messages', { event_id: 'confirm', speaker: 'customer', text: 'Да.' })
+  await voice(context.request, path + '/ticket', {
+    handoff: {
+      ticket_id: 'T-QA-' + randomUUID(), customer_request: 'Пропала связь', summary: 'Интернет пропадает после дождя',
+      customer_report: 'Роутер уже перезагружали. Телефон +7 (000) 000-00-42; счёт 100042.',
+      verified_facts: [{ text: 'Услуга активна. Баланс 450 руб.', source: 'crm', checked_at: confirmation.created_at }],
+      open_question: 'Проверить кабель', secondary_questions: ['Мигает ли индикатор LOS?'], confirmed_at: confirmation.created_at,
+    },
+    confirmation_message_id: confirmation.id, department: 'technical_support', account_number: '100042',
+  })
   await voice(context.request, path + '/handoff', { event_id: 'handoff', department: 'technical_support', priority: 'high' })
   try {
     await page.goto('/workspace')
     const banner = page.getByRole('region', { name: 'Текущий звонок' })
+    const summary = page.getByRole('region', { name: 'Контекст звонка' })
     const customer = page.getByRole('complementary', { name: 'Данные клиента' })
+    const queue = page.locator('.desk-calls').getByRole('button', { name: /Анна Петрова/ })
+    await expect(queue).toContainText(/Техподдержка.*Пропала связь.*Интернет пропадает после дождя/)
+    await expect(queue).toContainText(/\d{2}:\d{2}/)
+    await queue.click()
+    await expect(summary.getByText('Роутер уже перезагружали.', { exact: false })).toHaveCount(0)
+    await expect(banner.getByRole('button', { name: 'Принять звонок' })).toHaveCount(0)
+    expect((await status('available')).ok()).toBeTruthy()
+
     await expect(banner.getByText('Входящий звонок')).toBeVisible()
     await expect(banner.getByRole('heading', { name: 'Анна Петрова' })).toBeVisible()
-    await expect(customer.getByText('Лицевой счёт 100042')).toBeVisible()
-    await expect(customer.getByText('Домашний 200')).toHaveCount(0)
+    await expect(summary.getByText('Роутер уже перезагружали.', { exact: false })).toBeVisible()
+    await expect(summary.getByText('Проверить кабель')).toBeVisible()
+    for (const secret of ['100042', '+7 (000) 000-00-42', 'Домашний 200', '450 руб.']) {
+      await expect(page.getByText(secret, { exact: false })).toHaveCount(0)
+    }
+    await expect(customer.getByRole('link', { name: 'Открыть профиль клиента' })).toHaveCount(0)
     await banner.getByRole('button', { name: 'Принять звонок' }).click()
 
     await expect(banner.getByText('Ожидаем подтверждение Voice')).toBeVisible()
+    await expect(customer.getByText('+7 (000) 000-00-42')).toBeVisible()
+    await expect(customer.getByText(/ул\. Модельная/)).toBeVisible()
+    await expect(customer.getByText('Баланс')).toBeVisible()
     await expect(customer.getByText('Домашний 200')).toBeVisible()
     await expect(customer.getByText('200 Мбит/с')).toBeVisible()
     await expect(customer.getByRole('link', { name: 'Открыть профиль клиента' })).toBeVisible()
@@ -183,6 +214,7 @@ test('operator sees the caller and account resolved by phone without a PIN', asy
     await expect(customer.getByText('Лицевой счёт 100042')).toBeVisible()
   } finally {
     await voice(context.request, path + '/finish', { status: 'completed', outcome: 'unresolved' })
+    await status('available')
   }
 })
 

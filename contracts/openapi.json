@@ -1839,7 +1839,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CustomerDetail"
+                  "$ref": "#/components/schemas/OperatorCustomer"
                 }
               }
             }
@@ -2036,6 +2036,53 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Assignment"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/operator/assignments/{assignment_id}/preview": {
+      "get": {
+        "tags": [
+          "Оператор"
+        ],
+        "summary": "Assignment Preview",
+        "operationId": "assignment_preview_api_v1_operator_assignments__assignment_id__preview_get",
+        "security": [
+          {
+            "IrisSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assignment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Assignment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferPreview"
                 }
               }
             }
@@ -2396,7 +2443,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/QueueEntry"
+                    "$ref": "#/components/schemas/OperatorQueueEntry"
                   },
                   "type": "array",
                   "title": "Response Queue Api V1 Contact Center Queue Get"
@@ -2696,6 +2743,53 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Assignment"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/contact-center/assignments/{assignment_id}/preview": {
+      "get": {
+        "tags": [
+          "Рабочее место оператора"
+        ],
+        "summary": "Assignment Preview",
+        "operationId": "assignment_preview_api_v1_contact_center_assignments__assignment_id__preview_get",
+        "security": [
+          {
+            "OperatorBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assignment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Assignment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferPreview"
                 }
               }
             }
@@ -7226,6 +7320,87 @@
         ],
         "title": "MessageInput"
       },
+      "OfferPreview": {
+        "properties": {
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "customer_request": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Request"
+          },
+          "customer_report": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Report"
+          },
+          "verified_facts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Verified Facts"
+          },
+          "actions_taken": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Actions Taken"
+          },
+          "assumptions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Assumptions"
+          },
+          "open_question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Question"
+          },
+          "secondary_questions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Secondary Questions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "summary"
+        ],
+        "title": "OfferPreview"
+      },
       "OperatorAnalytics": {
         "properties": {
           "calls_handled": {
@@ -7489,6 +7664,84 @@
         ],
         "title": "OperatorCall"
       },
+      "OperatorCustomer": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "full_name": {
+            "type": "string",
+            "title": "Full Name"
+          },
+          "phone": {
+            "type": "string",
+            "title": "Phone"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "suspended",
+              "inactive"
+            ],
+            "title": "Status"
+          },
+          "account_count": {
+            "type": "integer",
+            "title": "Account Count"
+          },
+          "primary_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_contact_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Contact At"
+          },
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AccountDetail"
+            },
+            "type": "array",
+            "title": "Accounts"
+          },
+          "tickets": {
+            "items": {
+              "$ref": "#/components/schemas/Ticket"
+            },
+            "type": "array",
+            "title": "Tickets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "full_name",
+          "phone",
+          "status",
+          "account_count",
+          "primary_account",
+          "last_contact_at",
+          "accounts",
+          "tickets"
+        ],
+        "title": "OperatorCustomer"
+      },
       "OperatorDashboard": {
         "properties": {
           "employee": {
@@ -7496,7 +7749,7 @@
           },
           "queue": {
             "items": {
-              "$ref": "#/components/schemas/QueueEntry"
+              "$ref": "#/components/schemas/OperatorQueueEntry"
             },
             "type": "array",
             "title": "Queue"
@@ -7545,6 +7798,119 @@
           "permissions"
         ],
         "title": "OperatorPermissionProfile"
+      },
+      "OperatorQueueEntry": {
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "department": {
+            "type": "string",
+            "title": "Department"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/TicketPriority"
+          },
+          "required_skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Required Skills"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "offered",
+              "connecting",
+              "connected",
+              "closed"
+            ],
+            "title": "State"
+          },
+          "queued_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Queued At"
+          },
+          "waiting_seconds": {
+            "type": "integer",
+            "title": "Waiting Seconds"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position"
+          },
+          "customer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Name"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "call_id",
+          "department",
+          "category",
+          "priority",
+          "required_skills",
+          "state",
+          "queued_at",
+          "waiting_seconds",
+          "position",
+          "customer_name",
+          "reason",
+          "summary"
+        ],
+        "title": "OperatorQueueEntry"
       },
       "OperatorSettings": {
         "properties": {
@@ -7638,6 +8004,13 @@
             "type": "array",
             "title": "Calls"
           },
+          "queue": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorQueueEntry"
+            },
+            "type": "array",
+            "title": "Queue"
+          },
           "current_account": {
             "anyOf": [
               {
@@ -7685,6 +8058,7 @@
           "assignment",
           "call_id",
           "calls",
+          "queue",
           "current_account",
           "history",
           "tickets",

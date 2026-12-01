@@ -394,7 +394,8 @@ class ContactCenterTest(TestCase):
         self.handoff(path)
         workspace = self.request("GET", browser + "/workspace", headers=headers)
         self.assertTrue(workspace["voice_available"])
-        self.assertEqual([item["id"] for item in workspace["calls"]], [call["id"]])
+        self.assertEqual(workspace["calls"], [])
+        self.assertEqual([item["call_id"] for item in workspace["queue"]], [call["id"]])
         detail_path = browser + path
         self.request("GET", detail_path, expected=404, headers=headers)
         self.request("GET", customer_path, expected=404, headers=headers)
@@ -421,6 +422,84 @@ class ContactCenterTest(TestCase):
             self.request("POST", "/api/v1/auth/logout", expected=204, headers=headers)
             self.assertEqual(stream.readline(), b"")
         self.request("GET", detail_path, expected=401, headers=headers)
+
+    def test_operator_queue_and_offer_preview_hide_requisites_until_acceptance(self):
+        browser = "/api/v1/operator"
+        headers = self.browser_session("operator")
+        self.operator("PATCH", "/profile/status", payload={"status": "paused"})
+        call, path = self.start_call("provider/preview")
+        account_number = "100042"
+        phone = "+7 (000) 000-00-42"
+        address = "Санкт-Петербург, ул. Модельная, д. 12, кв. 42"
+        tariff = "Домашний 200"
+        self.assertTrue(self.voice("POST", path + "/identify", payload={
+            "account_id": account_number, "apartment": "42",
+        })["identified"])
+        message = self.voice("POST", path + "/messages", payload={
+            "event_id": "consent", "speaker": "customer", "text": "Согласен передать обращение.",
+        })
+        reason = "Связь пропала на всех устройствах"
+        summary = "Роутер перезагружен. " + "Клиент проверил подключение. " * 7
+        report = f"Мигает индикатор LOS. Телефон {phone}; адрес: {address}; пароль: secret-value"
+        handoff = {
+            "ticket_id": "T-PREVIEW", "customer_request": f"{reason}. Счёт {account_number}",
+            "summary": summary, "customer_report": report,
+            "verified_facts": [{"text": "Услуга активна. Баланс 450,00 руб.",
+                                "source": "private-source", "checked_at": message["created_at"]}],
+            "actions_taken": [f"Проверили тариф {tariff}. Баланс −320"], "assumptions": ["Возможен обрыв линии"],
+            "open_question": "Проверить оптический сигнал. PIN 12 34 56",
+            "secondary_questions": ["Горит ли индикатор PON?"], "confirmed_at": message["created_at"],
+        }
+        self.voice("POST", path + "/ticket", payload={
+            "handoff": handoff, "confirmation_message_id": message["id"], "department": DEPARTMENT,
+        })
+        self.handoff(path)
+        waiting = self.request("GET", browser + "/workspace", headers=headers)
+        row, = waiting["queue"]
+        bearer_row, = self.operator("GET", "/queue")
+        self.assertEqual(bearer_row["summary"], row["summary"])
+        self.assertEqual((row["call_id"], row["customer_name"], row["department"], row["state"]),
+                         (call["id"], "Анна Петрова", DEPARTMENT, "waiting"))
+        self.assertIn(reason, row["reason"])
+        self.assertLess(len(row["summary"]), len(summary))
+        self.assertGreaterEqual(row["waiting_seconds"], 0)
+        self.assertEqual(waiting["waiting_calls"], 1)
+        self.assertIsNone(waiting["assignment"])
+        self.assertEqual(self.operator("GET", "/queue", token=CONNECTION_OPERATOR), [])
+
+        self.operator("PATCH", "/profile/status", payload={"status": "available"})
+        workspace = self.request("GET", browser + "/workspace", headers=headers)
+        assignment_id = workspace["assignment"]["id"]
+        preview_path = f"/assignments/{assignment_id}/preview"
+        preview = self.request("GET", browser + preview_path, headers=headers)
+        self.assertEqual(self.operator("GET", preview_path), preview)
+        self.assertEqual(workspace["queue"][0]["state"], "offered")
+        self.assertEqual(workspace["calls"], [])
+        self.assertIsNone(workspace["current_account"])
+        self.assertEqual(preview["summary"], summary.strip())
+        self.assertIn("Мигает индикатор LOS", preview["customer_report"])
+        self.assertIn("Услуга активна", preview["verified_facts"][0])
+        self.assertEqual(preview["assumptions"], handoff["assumptions"])
+        self.assertEqual(preview["secondary_questions"], handoff["secondary_questions"])
+        response = json.dumps([waiting, workspace, preview], ensure_ascii=False)
+        for secret in (account_number, phone, "Модельная", tariff, "450,00", "−320", "secret-value", "12 34 56",
+                       "private-source", handoff["ticket_id"], "caller_phone_masked", "transcript"):
+            self.assertNotIn(secret, response)
+
+        self.operator("GET", preview_path, token=OTHER_OPERATOR, expected=404)
+        self.request("GET", browser + preview_path, expected=401)
+        self.request("GET", browser + "/customers/customer_100042", headers=headers, expected=404)
+        self.request("GET", browser + "/tickets/T-PREVIEW", headers=headers, expected=404)
+        self.request("GET", browser + path, headers=headers, expected=404)
+        self.operator("GET", path + "/account", expected=404)
+        self.request("POST", browser + f"/assignments/{assignment_id}/accept", headers=headers)
+        self.request("GET", browser + preview_path, headers=headers, expected=404)
+        customer = self.request("GET", browser + "/customers/customer_100042", headers=headers)
+        self.assertEqual(customer["phone"], phone)
+        self.assertEqual([ticket["id"] for ticket in customer["tickets"]], ["T-PREVIEW"])
+        account, = customer["accounts"]
+        self.assertEqual((account["address"], account["tariff_name"], account["balance_kopecks"]),
+                         (address, tariff, 45000))
 
     def test_manager_snapshot_reads_live_queue_and_assignments(self):
         snapshot_path = "/api/v1/manager/contact-center"
@@ -571,8 +650,11 @@ class ContactCenterTest(TestCase):
         queue = self.operator("GET", "/queue")
         self.assertEqual([(row["call_id"], row["state"]) for row in queue], [(waiting_call_id, "waiting")])
 
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            accepted = list(executor.map(self.accept, (offered, offered)))
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            accepted = [executor.submit(self.accept, offered) for _ in range(2)]
+            rejected = executor.submit(self.accept, offered, token=OTHER_OPERATOR, expected=404)
+            accepted = [result.result() for result in accepted]
+            self.assertEqual(rejected.result(), {"detail": "Назначение не найдено"})
         self.assertEqual([item["state"] for item in accepted], ["accepted", "accepted"])
         self.assertEqual(accepted[0], accepted[1])
         commands = self.voice("GET", f"/calls/{offered['call_id']}/commands")
@@ -792,6 +874,9 @@ class ContactCenterTest(TestCase):
         else:
             self.fail("Expired offer was not reassigned")
         self.assertEqual(replacement["employee_id"], "operator_2")
+        self.operator("GET", f"/assignments/{first['id']}/preview", expected=404)
+        self.operator("GET", f"/assignments/{replacement['id']}/preview", expected=404)
+        self.operator("GET", f"/assignments/{replacement['id']}/preview", token=OTHER_OPERATOR)
         self.accept(first, expected=409)
         self.assertEqual(self.accept(replacement, token=OTHER_OPERATOR)["state"], "accepted")
 
@@ -829,6 +914,7 @@ class ContactCenterTest(TestCase):
         else:
             self.fail("Unconfirmed audio reservation did not expire")
         self.assertEqual(self.operator("GET", "/profile")["status"], "available")
+        self.operator("GET", path, expected=404)
         self.assertEqual([item["kind"] for item in self.voice("GET", path + "/commands")], ["cancel_connect"])
         self.voice("POST", path + f"/commands/{command['id']}/ack", expected=409)
         self.voice("POST", path + f"/assignments/{offer['id']}/connected", expected=409)
@@ -894,9 +980,7 @@ class ContactCenterTest(TestCase):
         high, high_path = self.start_call("provider/priority-high")
         high_request = self.handoff(high_path, category="fiber", department=None, priority="high")
         self.assertEqual((high_request["department"], high_request["required_skills"]), (DEPARTMENT, ["fiber_test"]))
-        self.assertEqual([(item["call_id"], item["position"]) for item in self.operator("GET", "/queue")], [
-            (high["id"], 1), (low["id"], 2),
-        ])
+        self.assertEqual([(item["call_id"], item["position"]) for item in self.operator("GET", "/queue")], [(low["id"], 1)])
         self.assertIsNone(self.voice("GET", high_path + "/assignment"))
         self.assertIsNone(self.voice("GET", low_path + "/assignment"))
 
@@ -960,9 +1044,11 @@ class ContactCenterTest(TestCase):
         self.operator("POST", "/profile/complete-wrap-up")
         l1_offer = self.voice("GET", l1_path + "/assignment")
         self.assertEqual(l1_offer["employee_id"], "operator_1")
+        self.operator("GET", f"/assignments/{l1_offer['id']}/preview")
         self.request("PUT", path, payload={"specializations": ["SALES"]}, headers=manager)
         self.assertIsNone(self.voice("GET", l1_path + "/assignment"))
         self.accept(l1_offer, expected=409)
+        self.operator("GET", f"/assignments/{l1_offer['id']}/preview", expected=404)
 
         employee_path = "/api/v1/employees/operator_3/specializations"
         self.operator("PUT", "/profile/settings", token=CONNECTION_OPERATOR, payload={"sound_enabled": False})
@@ -1012,9 +1098,21 @@ class ContactCenterTest(TestCase):
         targeted = self.operator("POST", second_control, token=CONNECTION_OPERATOR, payload=to_employee)
         self.assertEqual(targeted["payload"]["target_employee_id"], "operator_2")
         self.assertEqual(self.voice("GET", path + "/assignment")["id"], replacement["id"])
+        with closing(sqlite3.connect(self.database, timeout=5)) as db, db:
+            db.execute("UPDATE cc_workforce SET on_shift = 0 WHERE employee_id = 'operator_2'")
         self.voice("POST", path + f"/commands/{targeted['id']}/ack")
+        self.assertEqual(self.operator("GET", "/queue"), [])
+        self.assertEqual([entry["call_id"] for entry in self.operator("GET", "/queue", token=OTHER_OPERATOR)], [call["id"]])
+        with closing(sqlite3.connect(self.database, timeout=5)) as db, db:
+            db.execute("UPDATE cc_workforce SET on_shift = 1 WHERE employee_id = 'operator_2'")
+        self.operator("GET", "/workspace", token=OTHER_OPERATOR)
         employee_offer = self.voice("GET", path + "/assignment")
         self.assertEqual((employee_offer["employee_id"], employee_offer["state"]), ("operator_2", "offered"))
+        preview = f"/assignments/{employee_offer['id']}/preview"
+        self.operator("GET", preview, expected=404)
+        self.operator("GET", preview, token=OTHER_OPERATOR)
+        self.operator("GET", path, expected=404)
+        self.operator("GET", path, token=OTHER_OPERATOR, expected=404)
         self.assertEqual(self.accept(employee_offer, token=OTHER_OPERATOR)["state"], "accepted")
 
     def test_reconciliation_finishes_only_reported_missing_asterisk_calls_after_restart(self):

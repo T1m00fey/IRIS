@@ -1,11 +1,32 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import type { Account } from '../../features/crm/types'
+import type { Account, CustomerDetail } from '../../features/crm/types'
 import type { Call, CallDetail, Employee, Ticket } from '../../types/operations'
 
 export interface OperatorNote { id: number; call_id: string; text: string; created_at: string }
 export interface OperatorCall extends CallDetail { notes: OperatorNote[] }
+export interface OperatorCustomer extends CustomerDetail { tickets: Ticket[] }
+export interface OperatorQueueEntry {
+  call_id: string
+  customer_name: string | null
+  department: string
+  category: string | null
+  reason: string | null
+  summary: string | null
+  queued_at: string
+  state: 'waiting' | 'offered'
+}
+export interface OfferPreview {
+  summary: string | null
+  customer_request: string | null
+  customer_report: string | null
+  verified_facts: string[]
+  actions_taken: string[]
+  assumptions: string[]
+  open_question: string | null
+  secondary_questions: string[]
+}
 export interface OperatorWorkspace {
   employee: Omit<Employee, 'is_current'> & { skills?: string[]; on_shift?: boolean }
   voice_available: boolean
@@ -14,6 +35,7 @@ export interface OperatorWorkspace {
   call_id: string | null
   current_account: Account | null
   calls: Call[]
+  queue: OperatorQueueEntry[]
   history: Call[]
   tickets: Ticket[]
   waiting_calls: number

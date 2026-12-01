@@ -309,6 +309,27 @@ def assignment_for_call(db: Session, call_id: str) -> Assignment | None:
     return _assignment(assignment) if assignment is not None else None
 
 
+def _available_offer(db: Session, assignment: AssignmentRecord, now: datetime) -> tuple[EmployeeRecord, CallRecord, QueueRecord]:
+    employee, profile = _employee(db, assignment.employee_id)
+    call = _call(db, assignment.call_id)
+    entry = db.get(QueueRecord, call.id)
+    if (assignment.state != "offered" or assignment.expires_at is None or assignment.expires_at <= now
+            or employee.status != "available" or (profile is not None and not profile.on_shift)
+            or call.status != CallStatus.ACTIVE or entry is None or entry.state != "offered"
+            or not _matches_queue(employee, profile, entry, demo_operator_id())):
+        raise OperationConflict("Предложение больше недоступно")
+    return employee, call, entry
+
+
+def offered_call(db: Session, employee_id: str, assignment_id: str) -> CallRecord:
+    assignment = _which_assignment(db, assignment_id, employee_id=employee_id)
+    try:
+        _, call, _ = _available_offer(db, assignment, utc_now())
+    except OperationConflict as error:
+        raise RecordNotFound("Назначение не найдено") from error
+    return call
+
+
 def accept_assignment(db: Session, employee_id: str, assignment_id: str) -> Assignment:
     assignment = _which_assignment(db, assignment_id, employee_id=employee_id)
     if assignment.state in ("accepted", "connected"):
@@ -316,15 +337,7 @@ def accept_assignment(db: Session, employee_id: str, assignment_id: str) -> Assi
             raise OperationConflict("Срок подключения истёк")
         return _assignment(assignment)
     now = utc_now()
-    employee, profile = _employee(db, employee_id)
-    if (assignment.state != "offered" or assignment.expires_at <= now or employee.status != "available"
-            or (profile is not None and not profile.on_shift)):
-        raise OperationConflict("Предложение больше недоступно")
-    call = _call(db, assignment.call_id)
-    entry = db.get(QueueRecord, call.id)
-    if (call.status != CallStatus.ACTIVE or entry.state != "offered"
-            or not _matches_queue(employee, profile, entry, demo_operator_id())):
-        raise OperationConflict("Предложение больше недоступно")
+    employee, call, entry = _available_offer(db, assignment, now)
     assignment.state = "accepted"
     assignment.accepted_at = now
     assignment.expires_at = now + timeout("IRIS_CONNECTION_TIMEOUT_SECONDS", 30)
@@ -516,7 +529,7 @@ def list_departments(db: Session) -> list[DepartmentProfile]:
     )]
 
 
-def list_queue(db: Session, employee_id: str, *, refresh=True) -> list[QueueEntry]:
+def list_queue(db: Session, employee_id: str, *, refresh=True, include_offer=False) -> list[QueueEntry]:
     employee, profile = _employee(db, employee_id)
     now = utc_now()
     if refresh:
@@ -529,13 +542,18 @@ def list_queue(db: Session, employee_id: str, *, refresh=True) -> list[QueueEntr
     departments.add(employee.department)
     positions: dict[str, int] = {}
     result = []
+    if include_offer:
+        assignment = _live_assignment(db, employee_id=employee_id)
+        if assignment and assignment.state == "offered":
+            try:
+                _, _, entry = _available_offer(db, assignment, now)
+            except OperationConflict:
+                pass
+            else:
+                result.append(_queue_data(entry, now, None))
     for entry in _waiting(db, None if demo_operator else departments):
-        positions[entry.department] = positions.get(entry.department, 0) + 1
-        if demo_operator or entry.department in DEPARTMENT_SPECIALIZATIONS:
-            visible = _matches_queue(employee, profile, entry, demo_operator)
-        else:
-            visible = entry.department == employee.department and entry.target_employee_id in (None, employee_id)
-        if visible:
+        if _matches_queue(employee, profile, entry, demo_operator):
+            positions[entry.department] = positions.get(entry.department, 0) + 1
             result.append(_queue_data(entry, now, positions[entry.department]))
     return result
 
@@ -627,7 +645,9 @@ def operator_call_ids(db: Session, employee_id: str):
     ).order_by(later_assignment.connected_at.desc(), later_assignment.id.desc()).limit(1).correlate(CallRecord)
     return select(AssignmentRecord.call_id).join(CallRecord, CallRecord.id == AssignmentRecord.call_id).where(
         AssignmentRecord.employee_id == employee_id, AssignmentRecord.accepted_at.is_not(None),
-        (AssignmentRecord.state.in_(("accepted", "connected"))) | (
+        (AssignmentRecord.state == "connected") | (
+            (AssignmentRecord.state == "accepted") & (AssignmentRecord.expires_at > utc_now())
+        ) | (
             CallRecord.ended_at.is_not(None) & (AssignmentRecord.id == last_connected.scalar_subquery())
         ),
     )

@@ -20,6 +20,7 @@ from app.core.analytics import (
     first_acceptances, line_seconds, local_day, period_start, utc_key,
 )
 from app.core.contact_center import service
+from app.core.contact_center.previews import OfferPreview, OperatorQueueEntry, queue_previews
 from app.core.contact_center.schemas import (
     Assignment, CallControlRequest, DepartmentProfile, EmployeeProfile, Identifier, VoiceCommand,
 )
@@ -63,11 +64,16 @@ class OperatorTicket(contact_center.CaseContext):
     events: list[CallEvent]
 
 
+class OperatorCustomer(CustomerDetail):
+    tickets: list[Ticket]
+
+
 class OperatorWorkspace(BaseModel):
     employee: EmployeeProfile
     assignment: Assignment | None
     call_id: str | None
     calls: list[Call]
+    queue: list[OperatorQueueEntry]
     current_account: AccountDetail | None
     history: list[Call]
     tickets: list[Ticket]
@@ -117,13 +123,12 @@ class PersonalAnalytics(BaseModel):
 def workspace(employee_id: Operator) -> OperatorWorkspace:
     with service.transaction() as db:
         context = service.workspace(db, employee_id)
-        waiting = service.list_queue(db, employee_id, refresh=False)
+        queue = queue_previews(db, service.list_queue(db, employee_id, refresh=False, include_offer=True))
         calls = []
         current_account = None
-        if context.call_id:
-            calls = operations.list_calls(db, [CallRecord.id == context.call_id], 1, 0).items
         if context.assignment and context.assignment.state in ("accepted", "connected"):
             call = db.get(CallRecord, context.assignment.call_id)
+            calls = operations.list_calls(db, [CallRecord.id == context.assignment.call_id], 1, 0).items
             if call and call.status == CallStatus.ACTIVE and call.customer_id and call.account_number:
                 account = db.get(Account, call.account_number)
                 if account and account.customer_id == call.customer_id:
@@ -135,10 +140,10 @@ def workspace(employee_id: Operator) -> OperatorWorkspace:
         tickets = operations.list_tickets(db, [visible], 20, 0, "newest")
         open_tickets = db.scalar(select(func.count()).where(visible, TicketRecord.status != TicketStatus.CLOSED))
     return OperatorWorkspace(
-        **context.model_dump(), calls=calls, history=history.items, tickets=tickets.items,
+        **context.model_dump(), calls=calls, queue=queue, history=history.items, tickets=tickets.items,
         current_account=current_account,
-        waiting_calls=len(waiting), open_tickets=open_tickets, voice_available=voice_available(),
-        browser_audio_available=browser_audio_available(),
+        waiting_calls=sum(entry.state == "waiting" for entry in queue), open_tickets=open_tickets,
+        voice_available=voice_available(), browser_audio_available=browser_audio_available(),
     )
 
 
@@ -160,17 +165,18 @@ def add_note(call_id: str, note: NoteInput, employee_id: Operator) -> OperatorNo
 
 
 @router.get("/customers/{customer_id}")
-def customer_details(customer_id: str, db: Database, employee_id: Operator) -> CustomerDetail:
+def customer_details(customer_id: str, db: Database, employee_id: Operator) -> OperatorCustomer:
     assigned_calls = service.operator_call_ids(db, employee_id)
     calls = select(CallRecord.account_number, CallRecord.started_at).where(
         CallRecord.customer_id == customer_id, CallRecord.id.in_(assigned_calls),
     )
-    tickets = select(TicketRecord.account_number, TicketRecord.created_at).where(
+    ticket_filters = (
         TicketRecord.customer_id == customer_id, contact_center.case_visibility(db, employee_id),
     )
-    history = calls.union_all(tickets).subquery()
+    tickets = select(TicketRecord.account_number, TicketRecord.created_at).where(*ticket_filters)
+    activity = calls.union_all(tickets).subquery()
     contacts = db.execute(
-        select(history.c.account_number, func.max(history.c.started_at)).group_by(history.c.account_number)
+        select(activity.c.account_number, func.max(activity.c.started_at)).group_by(activity.c.account_number)
     ).all()
     if not contacts:
         raise HTTPException(status_code=404, detail="Клиент не найден")
@@ -184,7 +190,14 @@ def customer_details(customer_id: str, db: Database, employee_id: Operator) -> C
         .order_by(Account.number).options(*account_detail_options())
     )]
     summary = customer_summary(customer, accounts[0] if accounts else None, len(accounts), max(at for _, at in contacts))
-    return CustomerDetail(**summary.model_dump(), accounts=accounts)
+    now = operations.utc_now()
+    history = db.execute(operations.ticket_query().where(*ticket_filters).order_by(
+        TicketRecord.created_at.desc(), TicketRecord.id,
+    ))
+    return OperatorCustomer(
+        **summary.model_dump(), accounts=accounts,
+        tickets=[operations.ticket_item(*ticket, now) for ticket in history],
+    )
 
 
 @router.get("/tickets/{ticket_id}")
@@ -221,6 +234,11 @@ def require_voice_integration() -> None:
 def accept(assignment_id: str, employee_id: Operator) -> Assignment:
     require_voice_integration()
     return contact_center.accept(assignment_id, employee_id)
+
+
+@router.get("/assignments/{assignment_id}/preview")
+def assignment_preview(assignment_id: str, db: Database, employee_id: Operator) -> OfferPreview:
+    return contact_center.assignment_preview(assignment_id, employee_id, db)
 
 
 @router.post("/assignments/{assignment_id}/decline")

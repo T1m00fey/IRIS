@@ -25,8 +25,9 @@ from app.core.analytics import (
 )
 from app.core.contact_center import service
 from app.core.contact_center.models import AssignmentRecord, WorkforceRecord
+from app.core.contact_center.previews import OfferPreview, OperatorQueueEntry, offer_preview, queue_previews
 from app.core.contact_center.schemas import (
-    Assignment, CallControlRequest, DepartmentProfile, EmployeeProfile, Identifier, OperatorSettings, QueueEntry,
+    Assignment, CallControlRequest, DepartmentProfile, EmployeeProfile, Identifier, OperatorSettings,
     VoiceCommand, Workspace,
 )
 from app.core.crm_models import Account
@@ -143,7 +144,7 @@ class OperatorAnalytics(BaseModel):
 
 class OperatorDashboard(BaseModel):
     employee: EmployeeProfile
-    queue: list[QueueEntry]
+    queue: list[OperatorQueueEntry]
     recent_cases: list[Ticket]
     active_incidents: list[IncidentDetail]
 
@@ -170,7 +171,8 @@ class OperatorPermissionProfile(BaseModel):
 @router.get("/dashboard")
 def dashboard(employee_id: Operator) -> OperatorDashboard:
     with service.transaction() as db:
-        queue = service.list_queue(db, employee_id)
+        service.dispatch(db)
+        queue = queue_previews(db, service.list_queue(db, employee_id))
         employee = service.employee_profile(db, employee_id)
         recent_cases = operations.list_tickets(db, [case_visibility(db, employee_id)], 6, 0, "newest").items
         account = account_for_call(db, employee.active_call_id) if employee.active_call_id else None
@@ -187,9 +189,9 @@ def workspace(employee_id: Operator) -> Workspace:
 
 
 @router.get("/queue")
-def queue(employee_id: Operator) -> list[QueueEntry]:
+def queue(employee_id: Operator) -> list[OperatorQueueEntry]:
     with service.transaction() as db:
-        return service.list_queue(db, employee_id)
+        return queue_previews(db, service.list_queue(db, employee_id))
 
 
 @router.get("/departments")
@@ -243,6 +245,11 @@ def complete_wrap_up(employee_id: Operator) -> EmployeeProfile:
 def accept(assignment_id: str, employee_id: Operator) -> Assignment:
     with service.transaction() as db:
         return service.accept_assignment(db, employee_id, assignment_id)
+
+
+@router.get("/assignments/{assignment_id}/preview")
+def assignment_preview(assignment_id: str, employee_id: Operator, db: Database) -> OfferPreview:
+    return offer_preview(db, service.offered_call(db, employee_id, assignment_id))
 
 
 @router.post("/assignments/{assignment_id}/decline")
