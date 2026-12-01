@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 
-export type Connection = 'connecting' | 'live' | 'polling'
+export type Connection = 'connecting' | 'live' | 'polling' | 'offline'
 const managerResources = ['calls', 'tickets', 'dashboard', 'employees', 'customers', 'analytics']
 
 export function useLiveEvents(role: 'operator' | 'manager') {
@@ -23,18 +23,40 @@ export function useLiveEvents(role: 'operator' | 'manager') {
     }
     let stream: EventSource | undefined
     let live = false
-    if (typeof EventSource !== 'undefined') {
-      stream = new EventSource(role === 'manager' ? '/api/v1/events' : '/api/v1/operator/events')
-      stream.onopen = () => {
-        live = true
-        setConnection('live')
-        invalidate(resources)
+    let lastActivity = Date.now()
+    let retryAt = 0
+    let cursor = ''
+    const markLive = () => {
+      lastActivity = Date.now()
+      if (!live) invalidate(resources)
+      live = true
+      setConnection('live')
+    }
+    const close = () => {
+      live = false
+      stream?.close()
+      stream = undefined
+    }
+    const connect = () => {
+      if (typeof EventSource === 'undefined') {
+        setConnection('polling')
+        return
       }
-      stream.onerror = () => {
+      lastActivity = Date.now()
+      const path = role === 'manager' ? '/api/v1/events' : '/api/v1/operator/events'
+      const source = new EventSource(cursor ? path + '?cursor=' + encodeURIComponent(cursor) : path)
+      stream = source
+      source.onopen = () => { if (stream === source) markLive() }
+      source.onerror = () => {
+        if (stream !== source) return
         live = false
         setConnection('polling')
       }
-      stream.addEventListener('change', (event) => {
+      source.addEventListener('heartbeat', () => { if (stream === source) markLive() })
+      source.addEventListener('change', (event) => {
+        if (stream !== source) return
+        markLive()
+        cursor = event.lastEventId || cursor
         if (role === 'operator') { invalidate(resources); return }
         try {
           const data = JSON.parse(event.data) as { resources?: unknown }
@@ -47,12 +69,36 @@ export function useLiveEvents(role: 'operator' | 'manager') {
           invalidate(resources)
         }
       })
-    } else {
-      setConnection('polling')
     }
-    const timer = window.setInterval(() => { if (!live) invalidate(resources) }, 5000)
+    const offline = () => {
+      close()
+      setConnection('offline')
+    }
+    const online = () => {
+      close()
+      invalidate(resources)
+      setConnection('connecting')
+      connect()
+    }
+    window.addEventListener('offline', offline)
+    window.addEventListener('online', online)
+    if (navigator.onLine) connect()
+    else offline()
+    const timer = window.setInterval(() => {
+      if (!navigator.onLine) return
+      const now = Date.now()
+      if (stream && (stream.readyState === EventSource.CLOSED || now - lastActivity >= 35000)) {
+        close()
+        setConnection('polling')
+        retryAt = now + 2000
+      }
+      if (!stream && now >= retryAt) connect()
+      if (!live) invalidate(resources)
+    }, 5000)
     return () => {
-      stream?.close()
+      close()
+      window.removeEventListener('online', online)
+      window.removeEventListener('offline', offline)
       window.clearInterval(timer)
       window.clearTimeout(refreshTimer)
     }

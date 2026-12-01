@@ -11,6 +11,8 @@ __pycache__/
 .test-data/
 node_modules/
 .npm-cache/
+.test-data/
+*.outbox/
 dist/
 test-results/
 playwright-report/

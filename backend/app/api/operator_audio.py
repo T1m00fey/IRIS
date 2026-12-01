@@ -1,11 +1,13 @@
 import asyncio
 import json
+import logging
 import os
 import re
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from starlette.concurrency import run_in_threadpool
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK, WebSocketException
@@ -19,6 +21,7 @@ from app.database import SessionLocal
 
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 AUDIO_FRAME_BYTES = 320
 CONNECTED_EVENT = '{"type":"connected"}'
 ASSIGNMENT_ID = re.compile(r"[0-9a-f]{32}")
@@ -85,13 +88,15 @@ async def relay_browser(websocket, upstream):
         frame = message.get("bytes")
         if frame is None or len(frame) != AUDIO_FRAME_BYTES:
             return 1003
-        await upstream.send(frame)
+        async with asyncio.timeout(3):
+            await upstream.send(frame)
 
 
 async def relay_voice(upstream, websocket):
     async for message in upstream:
         if isinstance(message, bytes) and len(message) == AUDIO_FRAME_BYTES:
-            await websocket.send_bytes(message)
+            async with asyncio.timeout(3):
+                await websocket.send_bytes(message)
         elif isinstance(message, str):
             try:
                 event = json.loads(message)
@@ -99,18 +104,21 @@ async def relay_voice(upstream, websocket):
                 return 1011
             if event != {"type": "connected"}:
                 return 1011
-            await websocket.send_text(CONNECTED_EVENT)
+            async with asyncio.timeout(3):
+                await websocket.send_text(CONNECTED_EVENT)
         else:
             return 1011
     return 1000
 
 
-async def watch_assignment(assignment_id, session_token, call_id):
+async def watch_assignment(assignment_id, session_token, call_id, websocket):
     while True:
         await asyncio.sleep(5)
         current = await run_in_threadpool(authorized_call_id, assignment_id, session_token)
         if current != call_id:
             return 1008
+        async with asyncio.timeout(3):
+            await websocket.send_text('{"type":"heartbeat"}')
 
 
 @router.websocket("/iris-audio/{assignment_id}")
@@ -122,7 +130,12 @@ async def operator_audio(websocket: WebSocket, assignment_id: str):
         await websocket.close(code=1008)
         return
     session_token = websocket.cookies.get(COOKIE_NAME)
-    call_id = await run_in_threadpool(authorized_call_id, assignment_id, session_token)
+    try:
+        call_id = await run_in_threadpool(authorized_call_id, assignment_id, session_token)
+    except OperationalError:
+        await websocket.accept()
+        await websocket.close(code=1013)
+        return
     if call_id is None:
         await websocket.close(code=1008)
         return
@@ -134,12 +147,12 @@ async def operator_audio(websocket: WebSocket, assignment_id: str):
             f"{upstream}/iris-audio/{assignment_id}",
             additional_headers={"Authorization": f"Bearer {token}", "X-IRIS-Call-ID": call_id},
             compression=None, proxy=None, open_timeout=5, close_timeout=2,
-            max_size=AUDIO_FRAME_BYTES, max_queue=8,
+            max_size=AUDIO_FRAME_BYTES, max_queue=8, ping_interval=10, ping_timeout=5,
         ) as voice:
             tasks = [
                 asyncio.create_task(relay_browser(websocket, voice)),
                 asyncio.create_task(relay_voice(voice, websocket)),
-                asyncio.create_task(watch_assignment(assignment_id, session_token, call_id)),
+                asyncio.create_task(watch_assignment(assignment_id, session_token, call_id, websocket)),
             ]
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -152,8 +165,8 @@ async def operator_audio(websocket: WebSocket, assignment_id: str):
         close_code = 1000
     except ConnectionClosed:
         close_code = 1011
-    except (OSError, TimeoutError, WebSocketException):
-        pass
+    except (OSError, TimeoutError, OperationalError, WebSocketException) as error:
+        logger.warning("Browser audio relay unavailable assignment=%s reason=%s", assignment_id, type(error).__name__)
     finally:
         try:
             await websocket.close(code=close_code)

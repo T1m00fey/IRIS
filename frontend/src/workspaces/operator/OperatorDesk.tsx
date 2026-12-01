@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FileText, Gauge,
@@ -262,13 +262,20 @@ export function OperatorDesk() {
   const refresh = () => client.invalidateQueries({ queryKey: ['operator'] })
   const action = useMutation({
     mutationFn: ({ path, body }: Action) => api('/api/v1/operator/' + path, { method: 'POST', body: body ? JSON.stringify(body) : undefined }),
-    onSuccess: refresh,
+    onSettled: refresh,
   })
+  const pendingNote = useRef<{ callId: string; text: string; eventId: string } | null>(null)
   const note = useMutation({
-    mutationFn: (message: string) => api('/api/v1/operator/calls/' + encodeURIComponent(selected!) + '/notes', {
-      method: 'POST', body: JSON.stringify({ text: message, event_id: crypto.randomUUID() }),
+    mutationFn: ({ callId, text, eventId }: NonNullable<typeof pendingNote.current>) => api('/api/v1/operator/calls/' + encodeURIComponent(callId) + '/notes', {
+      method: 'POST', body: JSON.stringify({ text, event_id: eventId }),
     }),
-    onSuccess: () => { setText(''); void refresh() },
+    onSuccess: (_result, saved) => {
+      if (pendingNote.current === saved) {
+        pendingNote.current = null
+        setText(current => current.trim() === saved.text ? '' : current)
+      }
+      void refresh()
+    },
   })
 
   const accounts = offered ? undefined : customer.data?.accounts
@@ -312,7 +319,12 @@ export function OperatorDesk() {
 
   function saveNote(event: FormEvent) {
     event.preventDefault()
-    if (text.trim()) note.mutate(text.trim())
+    const message = text.trim()
+    if (!selected || !message || note.isPending) return
+    if (pendingNote.current?.callId !== selected || pendingNote.current.text !== message) {
+      pendingNote.current = { callId: selected, text: message, eventId: crypto.randomUUID() }
+    }
+    note.mutate(pendingNote.current)
   }
 
   if (!data) return <PageState loading={workspace.isPending} error={workspace.error} retry={() => void workspace.refetch()} />

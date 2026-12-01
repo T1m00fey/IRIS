@@ -533,8 +533,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         attached = asyncio.Event()
         closed = asyncio.Event()
 
-        async def report(provider_id, phone, connected, finished, *, active, ticket_task):
+        async def report(provider_id, phone, connected, finished, *, active, ticket_task, deferred_finish):
             self.assertEqual((provider_id, phone), ('asterisk:fixture', '+70000000001'))
+            self.assertFalse(deferred_finish)
             await release.wait()
             self.assertTrue(await connected)
             self.assertEqual(await finished, 'completed')
@@ -838,7 +839,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*ari.jobs.values())
 
     async def test_transfer_requires_saved_ticket_and_connects_configured_operator(self):
-        ari = SimpleNamespace(backend=None, core=None, operators={}, rest=AsyncMock(), safe_delete=AsyncMock())
+        ari = Ari(None, None)
+        ari.rest = AsyncMock()
+        ari.safe_delete = AsyncMock()
         call = Call(ari, 'fixture', None)
         call.bridge_id = 'bridge'
         call.ws = SimpleNamespace(close=AsyncMock())

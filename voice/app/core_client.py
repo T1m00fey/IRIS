@@ -7,6 +7,8 @@ from aiohttp import ClientError, ClientTimeout
 
 log = logging.getLogger("iris")
 REQUEST_TIMEOUT = ClientTimeout(total=2)
+RETRYABLE_POSTS = {"caller lookup", "transcript", "start", "connected", "finish", "ticket", "handoff",
+                   "failed", "ack", "reconcile calls", "revoke identification"}
 CORE_DEPARTMENTS = {
     "sales": "connection",
     "technical_support": "technical_support",
@@ -15,19 +17,27 @@ CORE_DEPARTMENTS = {
 CORE_SPECIALIZATIONS = {"sales": "SALES", "technical_support": "L1", "critical_issues": "L2"}
 
 
+class DeliveryError(Exception):
+    def __init__(self, reason, retryable):
+        super().__init__(reason)
+        self.retryable = retryable
+
+
 class CoreClient:
     def __init__(self, http, base_url, token):
         self.http = http
-        self.voice_url = f"{base_url.rstrip('/')}/api/v1/voice"
+        self.base_url = base_url.rstrip("/")
+        self.voice_url = f"{self.base_url}/api/v1/voice"
         self.calls_url = f"{self.voice_url}/calls"
         self.headers = {"Authorization": f"Bearer {token}"}
 
     def call_url(self, call_id):
         return f"{self.calls_url}/{quote(call_id, safe='')}"
 
-    async def request(self, method, action, url, payload=None, response_type=dict):
+    async def request(self, method, action, url, payload=None, response_type=dict, *, durable=False):
         send = self.http.post if method == "POST" else self.http.get
-        for attempt in range(3):
+        attempts = 3 if method == "GET" or action in RETRYABLE_POSTS or durable else 1
+        for attempt in range(attempts):
             try:
                 async with send(url, headers=self.headers, json=payload,
                                 timeout=REQUEST_TIMEOUT, allow_redirects=False) as response:
@@ -35,21 +45,33 @@ class CoreClient:
                         body = await response.json()
                         if isinstance(body, response_type):
                             return body
-                        log.warning("IRIS CORE %s: invalid response", action)
-                        return None
-                    if response.status not in (408, 429) and response.status < 500:
-                        log.warning("IRIS CORE %s: HTTP %s", action, response.status)
-                        return None
-                    error = f"HTTP {response.status}"
+                        error = "invalid response"
+                    else:
+                        error = f"HTTP {response.status}"
+                        if response.status not in (408, 425, 429) and response.status < 500:
+                            if durable:
+                                raise DeliveryError(error, retryable=response.status not in (400, 409, 422))
+                            log.warning("IRIS CORE %s: HTTP %s", action, response.status)
+                            return None
             except (ClientError, TimeoutError, ValueError) as exc:
                 error = type(exc).__name__
-            if attempt < 2:
+            if attempt + 1 < attempts:
                 await asyncio.sleep(0.2 * (attempt + 1))
+        if durable:
+            raise DeliveryError(error, retryable=True)
         log.warning("IRIS CORE %s: %s", action, error)
         return None
 
-    async def post(self, action, url, payload=None):
-        return await self.request("POST", action, url, payload)
+    async def post(self, action, url, payload=None, *, durable=False):
+        return await self.request("POST", action, url, payload, durable=durable)
+
+    async def ready(self):
+        try:
+            async with self.http.get(f"{self.base_url}/health/ready", timeout=REQUEST_TIMEOUT,
+                                     allow_redirects=False) as response:
+                return response.status == 200
+        except (ClientError, TimeoutError):
+            return False
 
     async def lookup_caller(self, phone):
         if not phone or len(phone) > 64:
@@ -73,14 +95,20 @@ class CoreClient:
             "event_id": event_id, "speaker": speaker, "text": text, "created_at": created_at,
         })
 
-    async def report_call(self, provider_call_id, caller_phone, connected, finished, *, active=None, ticket_task=None):
+    @staticmethod
+    def registration(provider_call_id, caller_phone):
+        registration = {"provider_call_id": provider_call_id}
+        if isinstance(caller_phone, str) and 0 < len(caller_phone) <= 64:
+            registration["caller_phone"] = caller_phone
+        return registration
+
+    async def report_call(self, provider_call_id, caller_phone, connected, finished, *, active=None, ticket_task=None,
+                          deferred_finish=False):
         def set_active(call_id):
             if active is not None and not active.done():
                 active.set_result(call_id)
 
-        registration = {"provider_call_id": provider_call_id}
-        if isinstance(caller_phone, str) and 0 < len(caller_phone) <= 64:
-            registration["caller_phone"] = caller_phone
+        registration = self.registration(provider_call_id, caller_phone)
         try:
             record = await self.post("start", self.calls_url, registration)
             if record is None:
@@ -98,6 +126,8 @@ class CoreClient:
             core_active = connection_record is not None and connection_record.get("status") == "active"
             set_active(call_id if core_active else None)
 
+            if deferred_finish:
+                return
             status = await finished
             if was_connected and connection_record is None:
                 await self.post("connected", f"{call_url}/connected")
@@ -111,18 +141,27 @@ class CoreClient:
         finally:
             set_active(None)
 
-    async def save_ticket(self, call_id, saved, draft, confirmation_id, confirmation_text):
+    async def save_ticket(self, call_id, saved, draft, confirmation_id, confirmation_text, *, durable=False):
         department = CORE_DEPARTMENTS.get(saved["department"])
         if department is None:
+            if durable:
+                raise DeliveryError("unknown department", retryable=False)
             log.warning("IRIS CORE ticket: no department mapping")
             return None
         call_url = self.call_url(call_id)
-        message = await self.append_message(call_id, "customer:" + confirmation_id, "customer", confirmation_text)
+        if durable:
+            message = await self.post("transcript", f"{call_url}/messages", {
+                "event_id": "customer:" + confirmation_id, "speaker": "customer", "text": confirmation_text,
+            }, durable=True)
+        else:
+            message = await self.append_message(call_id, "customer:" + confirmation_id, "customer", confirmation_text)
         if message is None:
             return None
         message_id = message.get("id")
         confirmed_at = message.get("created_at")
         if type(message_id) is not int or message_id <= 0 or not isinstance(confirmed_at, str):
+            if durable:
+                raise DeliveryError("invalid consent receipt", retryable=True)
             log.warning("IRIS CORE consent: invalid message ID or timestamp")
             return None
 
@@ -141,7 +180,7 @@ class CoreClient:
                 "secondary_questions": draft.get("unresolved_questions", []),
                 "confirmed_at": confirmed_at,
             },
-        })
+        }, **({"durable": True} if durable else {}))
 
     async def request_operator(self, call_id, saved):
         department = CORE_DEPARTMENTS.get(saved["department"])

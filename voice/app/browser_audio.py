@@ -32,6 +32,7 @@ class BrowserMedia:
         self.ari.browser_media[self.channel_id] = self
         port = self.transport.get_extra_info("sockname")[1]
         path = f"/channels/{self.channel_id}"
+        self.ari.remember_resource(path)
         await self.ari.rest("POST", "/channels/externalMedia", app=application,
                             channelId=self.channel_id, external_host=f"127.0.0.1:{port}",
                             format="alaw", transport="udp", encapsulation="rtp",
@@ -76,7 +77,7 @@ class BrowserMedia:
             await self.ari.safe_delete(f"/channels/{self.channel_id}")
 
 
-def create_browser_audio_app(ari, voice_token):
+def create_browser_audio_app(ari, voice_token, *, audio_enabled=True):
     app = web.Application()
 
     async def browser_audio(request):
@@ -90,6 +91,8 @@ def create_browser_audio_app(ari, voice_token):
         if call is None:
             raise web.HTTPNotFound()
         commands = await ari.core.commands(call_id)
+        if commands is None:
+            raise web.HTTPServiceUnavailable()
         if not any(command.get("kind") == "connect" and command.get("assignment_id") == assignment_id
                    for command in commands or []):
             raise web.HTTPNotFound()
@@ -110,5 +113,25 @@ def create_browser_audio_app(ari, voice_token):
                 await ws.close(code=media.close_code)
         return ws
 
-    app.router.add_get("/iris-audio/{assignment_id}", browser_audio)
+    async def live(request):
+        return web.json_response({"status": "ok"}, headers={"Cache-Control": "no-store"})
+
+    async def ready(request):
+        outbox = ari.outbox
+        checks = {"asterisk": "ok" if ari.connected else "unavailable",
+                  "telephony_cleanup_pending": len(ari.cleanup_pending)}
+        if ari.core is not None:
+            checks["core"] = "ok" if await ari.core.ready() else "unavailable"
+        if outbox is not None:
+            checks["outbox_pending"] = len(outbox.pending - outbox.active)
+            checks["outbox_rejected"] = outbox.rejected
+            checks["outbox"] = "ok" if outbox.healthy and not outbox.delivery_failures else "unavailable"
+        available = "unavailable" not in checks.values()
+        return web.json_response({"status": "ok" if available else "unavailable", "checks": checks},
+                                 status=200 if available else 503, headers={"Cache-Control": "no-store"})
+
+    app.router.add_get("/health/live", live)
+    app.router.add_get("/health/ready", ready)
+    if audio_enabled:
+        app.router.add_get("/iris-audio/{assignment_id}", browser_audio)
     return app

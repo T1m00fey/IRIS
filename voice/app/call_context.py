@@ -159,14 +159,20 @@ class CallContext:
         self.sales = {}
 
     async def request(self, action, **payload):
-        try:
-            async with self.http.post(f'{BACKEND_URL}/{action}', json={'call_id': self.call_id, **payload}) as response:
-                response.raise_for_status()
-                result = await response.json()
-                if isinstance(result, dict) and isinstance(result.get('status'), str):
-                    return result
-        except (ClientError, asyncio.TimeoutError, ValueError):
-            pass
+        attempts = 2 if action in {'confirm_ticket', 'transfer_state', 'end'} else 1
+        for attempt in range(attempts):
+            try:
+                async with self.http.post(f'{BACKEND_URL}/{action}', json={'call_id': self.call_id, **payload}) as response:
+                    if 400 <= response.status < 500:
+                        break
+                    response.raise_for_status()
+                    result = await response.json()
+                    if isinstance(result, dict) and isinstance(result.get('status'), str):
+                        return result
+            except (ClientError, TimeoutError, ValueError):
+                pass
+            if attempt + 1 < attempts:
+                await asyncio.sleep(0.2)
         log.warning('IRIS BACKEND UNAVAILABLE: %s', action)
         return {'status': 'backend_unavailable'}
 
