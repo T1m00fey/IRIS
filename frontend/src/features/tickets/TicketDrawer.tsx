@@ -88,6 +88,7 @@ function TicketDrawerContent({ ticket }: { ticket: Ticket }) {
   const [feedback, setFeedback] = useState('')
   const [addingNote, setAddingNote] = useState(false)
   const [noteText, setNoteText] = useState('')
+  const noteRequest = useRef<{ text: string; id: string } | null>(null)
   const notePath = '/api/v1/customers/' + encodeURIComponent(ticket.customer_id ?? '') + '/notes'
   const noteKey = ['customers', ticket.customer_id, 'notes']
   const notes = useQuery({
@@ -98,9 +99,12 @@ function TicketDrawerContent({ ticket }: { ticket: Ticket }) {
   })
   const noteApiUnavailable = notes.error instanceof ApiError && [403, 404, 405].includes(notes.error.status)
   const saveNote = useMutation({
-    mutationFn: (text: string) => api<CustomerNote>(notePath, { method: 'POST', body: JSON.stringify({ text }) }),
+    mutationFn: (draft: { text: string; id: string }) => api<CustomerNote>(notePath, {
+      method: 'POST', body: JSON.stringify({ text: draft.text, request_id: draft.id }),
+    }),
     onSuccess: saved => {
-      client.setQueryData<CustomerNote[]>(noteKey, current => [saved, ...(current ?? [])])
+      noteRequest.current = null
+      client.setQueryData<CustomerNote[]>(noteKey, current => [saved, ...(current ?? []).filter(note => note.id !== saved.id)])
       void client.invalidateQueries({ queryKey: noteKey })
       setNoteText('')
       setAddingNote(false)
@@ -108,7 +112,7 @@ function TicketDrawerContent({ ticket }: { ticket: Ticket }) {
     },
   })
   const update = useMutation({
-    mutationFn: (patch: TicketChange) => api<Ticket>(ticketPath(ticket.id), { method: 'PATCH', body: JSON.stringify(patch) }),
+    mutationFn: (patch: TicketChange) => api<Ticket>(ticketPath(ticket.id), { method: 'PATCH', body: JSON.stringify({ ...patch, expected_queued_at: ticket.queued_at }) }),
     onMutate: () => setFeedback(''),
     onSuccess: (updated, patch) => {
       client.setQueryData(['tickets', ticket.id], updated)
@@ -121,7 +125,10 @@ function TicketDrawerContent({ ticket }: { ticket: Ticket }) {
 
   function submitNote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (noteText.trim() && !saveNote.isPending) saveNote.mutate(noteText.trim())
+    const value = noteText.trim()
+    if (!value || saveNote.isPending) return
+    if (noteRequest.current?.text !== value) noteRequest.current = { text: value, id: crypto.randomUUID() }
+    saveNote.mutate(noteRequest.current)
   }
 
   const canAddNote = Boolean(notes.data) && !noteApiUnavailable

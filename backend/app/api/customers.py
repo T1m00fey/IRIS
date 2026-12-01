@@ -1,9 +1,10 @@
-from datetime import datetime
 from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import insert, literal, select
+from sqlalchemy import literal, select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_manager, utc_now
@@ -21,6 +22,7 @@ class CustomerNoteInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+    request_id: UUID | None = None
 
 
 class CustomerNote(BaseModel):
@@ -75,18 +77,30 @@ def list_notes(customer_id: str, db: Database) -> list[CustomerNote]:
     return notes
 
 
-@router.post("/{customer_id}/notes", status_code=201, responses={404: {"description": "Клиент не найден"}})
+@router.post("/{customer_id}/notes", status_code=201, responses={
+    404: {"description": "Клиент не найден"},
+    409: {"description": "Идентификатор запроса уже использован для другой заметки"},
+})
 def create_note(
     customer_id: str, note: CustomerNoteInput, db: Database,
     author: Annotated[CurrentUser, Depends(require_manager)],
 ) -> CustomerNote:
+    request_id = str(note.request_id) if note.request_id else None
     record = db.scalars(
         insert(CustomerNoteRecord).from_select(
-            ["customer_id", "author_id", "author_name", "text", "created_at"],
-            select(Customer.id, literal(author.id), literal(author.full_name), literal(note.text), literal(utc_now()))
+            ["customer_id", "author_id", "author_name", "text", "created_at", "request_id"],
+            select(Customer.id, literal(author.id), literal(author.full_name), literal(note.text),
+                   literal(utc_now()), literal(request_id))
             .where(Customer.id == customer_id),
-        ).returning(CustomerNoteRecord)
+        ).on_conflict_do_nothing(index_elements=["customer_id", "author_id", "request_id"])
+        .returning(CustomerNoteRecord)
     ).one_or_none()
+    if record is None and request_id is not None:
+        record = db.scalar(select(CustomerNoteRecord).filter_by(
+            customer_id=customer_id, author_id=author.id, request_id=request_id,
+        ))
+        if record is not None and record.text != note.text:
+            raise HTTPException(status_code=409, detail="Идентификатор запроса уже использован")
     if record is None:
         db.rollback()
         raise HTTPException(status_code=404, detail="Клиент не найден")

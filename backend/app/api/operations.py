@@ -18,7 +18,7 @@ from app.core.contact_center.schemas import SpecializationsUpdate
 from app.core.operations_models import CallRecord, EmployeeRecord, OperationEvent, TicketRecord
 from app.core.schemas import (
     CallDetail, CallList, CallMessage, CallOutcome, CallStatus, Dashboard, Department,
-    Employee, EmployeeUpdate, JoinCredentials, Ticket, TicketList, TicketPriority, TicketStatus, TicketUpdate,
+    Employee, EmployeeUpdate, JoinCredentials, ManagerTicketUpdate, Ticket, TicketList, TicketPriority, TicketStatus,
 )
 from app.database import SessionLocal, get_db
 
@@ -107,9 +107,9 @@ def get_ticket(ticket_id: str, db: Database) -> Ticket:
 
 
 @router.patch("/tickets/{ticket_id}", response_model=Ticket)
-def update_ticket(ticket_id: str, patch: TicketUpdate, db: Database) -> Ticket:
+def update_ticket(ticket_id: str, patch: ManagerTicketUpdate, db: Database) -> Ticket:
     try:
-        return core.update_ticket(db, ticket_id, patch)
+        return core.update_ticket(db, ticket_id, patch, expected_queued_at=patch.expected_queued_at)
     except core.RecordNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except core.OperationConflict as error:

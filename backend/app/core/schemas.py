@@ -136,6 +136,10 @@ class TicketUpdate(BaseModel):
     department: Department | None = None
 
 
+class ManagerTicketUpdate(TicketUpdate):
+    expected_queued_at: datetime
+
+
 class TicketList(BaseModel):
     items: list[Ticket]
     total: int

@@ -64,7 +64,8 @@ def list_calls(db: Session, filters: list, limit: int, offset: int) -> CallList:
 
 def call_messages(db: Session, call_id: str) -> list[CallMessage]:
     rows = db.scalars(
-        select(CallMessageRecord).where(CallMessageRecord.call_id == call_id).order_by(CallMessageRecord.id)
+        select(CallMessageRecord).where(CallMessageRecord.call_id == call_id)
+        .order_by(CallMessageRecord.created_at, CallMessageRecord.id)
     )
     return [message_item(row) for row in rows]
 
@@ -164,10 +165,13 @@ def get_ticket(db: Session, ticket_id: str) -> Ticket:
 
 def update_ticket(
     db: Session, ticket_id: str, patch: TicketUpdate, *, employee_id: str | None = None, commit: bool = True,
+    expected_queued_at: datetime | None = None,
 ) -> Ticket:
     record = db.get(TicketRecord, ticket_id)
     if record is None:
         raise RecordNotFound("Обращение не найдено")
+    if expected_queued_at is not None and utc(record.queued_at) != expected_queued_at:
+        raise OperationConflict("Обращение уже изменилось. Обновите карточку")
 
     wants_transfer = patch.department is not None and patch.department != record.department
     wants_status_change = patch.status is not None and patch.status != record.status

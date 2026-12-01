@@ -28,6 +28,7 @@ SPECIALIZATION_QUEUES = {
 
 
 LEGACY_COLUMNS = {
+    "crm_customer_notes": {"request_id": "VARCHAR"},
     "calls": {
         "caller_phone_digest": "VARCHAR",
         "asterisk_managed": "BOOLEAN NOT NULL DEFAULT 0",

@@ -20,7 +20,10 @@ class Customer(Base):
 
 class CustomerNoteRecord(Base):
     __tablename__ = "crm_customer_notes"
-    __table_args__ = (Index("ix_crm_customer_notes_customer_created", "customer_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_crm_customer_notes_customer_created", "customer_id", "created_at"),
+        Index("uq_crm_customer_note_request", "customer_id", "author_id", "request_id", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     customer_id: Mapped[str] = mapped_column(ForeignKey(Customer.id))
@@ -28,6 +31,7 @@ class CustomerNoteRecord(Base):
     author_name: Mapped[str]
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime]
+    request_id: Mapped[str | None]
 
 
 class Address(Base):
