@@ -1,0 +1,45 @@
+map $http_upgrade $iris_connection {
+    default upgrade;
+    '' close;
+}
+
+map $http_x_forwarded_proto $iris_scheme {
+    default $scheme;
+    https https;
+}
+
+server {
+    listen 127.0.0.1:${IRIS_WEB_PORT};
+    server_tokens off;
+    root /usr/share/nginx/html;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $iris_scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $iris_connection;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:${IRIS_CORE_PORT};
+    }
+
+    location /iris-audio/ {
+        proxy_pass http://127.0.0.1:${IRIS_CORE_PORT};
+    }
+
+    location = /index.html {
+        add_header Cache-Control "no-cache";
+    }
+
+    location /assets/ {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

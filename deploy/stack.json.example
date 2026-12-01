@@ -1,0 +1,7 @@
+{
+  "project": "iris-staging",
+  "core_port": 28080,
+  "web_port": 28173,
+  "voice_port": 28081,
+  "voice": false
+}
