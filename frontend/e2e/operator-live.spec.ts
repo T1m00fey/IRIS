@@ -139,6 +139,9 @@ test('operator receives an SSE offer and controls the live call while reading hi
     await expect(banner.getByRole('button', { name: 'Завершить постобработку' })).toHaveCount(0)
     await page.getByRole('link', { name: 'Моя аналитика' }).click()
     await expect(page.getByRole('img', { name: 'Динамика принятых звонков и решённых обращений' })).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Результаты обслуживания' }).getByText('Создано обращение')).toBeVisible()
+    const line = page.getByRole('region', { name: 'Личные показатели' }).locator('.v3-metric').filter({ hasText: 'Время на линии' })
+    await expect(line.locator('strong')).toHaveText(/[0-9]+ (с|мин|ч)/)
     await capture(page, 'operator-analytics-populated')
   } finally {
     await managerContext.close()

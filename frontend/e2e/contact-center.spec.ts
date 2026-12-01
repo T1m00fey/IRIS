@@ -65,7 +65,9 @@ test('active calls, voice queue and the call drawer use server data', async ({ p
   }))
   await page.route(livePath, request => request.fulfill({ json: { items: calls, total: calls.length, limit: 100, offset: 0 } }))
   await page.route(queuePath, request => request.fulfill({ json: { enabled: true, departments: [department], items, total: items.length, limit: 100, offset: 0 } }))
-  await page.route('**/api/v1/employees', request => request.fulfill({ json: staff }))
+  await page.route('**/api/v1/employees', request => request.fulfill({ json: staff.map(person => ({
+    ...person, on_shift: true, specializations: [],
+  })) }))
   await page.route('**/api/v1/calls/qa-call-4', request => request.fulfill({ json: {
     ...calls[4], handoff: null, summary_reviewed_at: time, can_join: false, crm_checks: [], ai_actions: [],
     transcript: [{ id: 1, speaker: 'customer', text: 'Тестовая реплика клиента', created_at: time }],

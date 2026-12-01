@@ -8,11 +8,11 @@ import { Pagination } from '../../components/Pagination'
 import { StatusBadge } from '../../components/StatusBadge'
 import { Button } from '../../components/ui/button'
 import { CallSummary, Transcript } from '../../features/operations/CallContext'
-import { callDepartments, employeeStatuses, employeeTones, priorities, specializationDepartments, ticketStatuses, ticketTones } from '../../features/operations/labels'
+import { callDepartments, employeeStatuses, employeeTones, priorities, ticketStatuses, ticketTones } from '../../features/operations/labels'
 import { formatDate, formatDuration, formatNumber } from '../../lib/format'
 import { useCall } from '../../pages/CallsPage'
 import type { Collection, Employee } from '../../types/operations'
-import { callState, elapsed, queueStates, teamDepartments, useContactCenterData, type LiveCall, type QueueEntry } from './contact-center-data'
+import { availableOperators, callState, elapsed, matchesQueueDepartment, queueStates, teamDepartments, useContactCenterData, type LiveCall, type QueueEntry } from './contact-center-data'
 import './contact-center.css'
 
 const views = [ ['live', 'В реальном времени', Activity], ['queue', 'Очереди', ListOrdered], ['history', 'История звонков', History] ] as const
@@ -196,7 +196,7 @@ export function ContactCenter() {
   const liveCalls = calls.data?.items
   const callsById = new Map(liveCalls?.map(call => [call.id, call]))
   const staff = employees.data
-  const available = staff?.filter(person => person.status === 'available' && !assigned.has(person.id))
+  const available = queue.data ? availableOperators(staff, entries.values()) : undefined
   const averageWait = waiting?.length ? waiting.reduce((sum, row) => sum + row.waiting_seconds, 0) / waiting.length : null
   const metrics = [
     [Bot, 'Звонки с ИИ', liveCalls?.filter(call => call.status === 'active' && call.phase === 'ai_active' && !entries.has(call.id)).length],
@@ -256,12 +256,9 @@ export function ContactCenter() {
             <header className="cc-heading"><h2 id="cc-load-title">Нагрузка отделов</h2></header>
             <ul className="cc-load">
               {configured.map(item => {
-                const specialization = specializationDepartments.get(item.code)
-                const matchesDirection = (person: Employee) => specialization
-                  ? person.specializations?.includes(specialization)
-                  : person.department === item.code
+                const matchesDirection = (person: Employee) => matchesQueueDepartment(person, item.code)
                 const team = staff?.filter(matchesDirection)
-                const free = available?.filter(person => matchesDirection(person) && (!specialization || person.on_shift)).length
+                const free = available?.filter(matchesDirection).length
                 const count = waiting?.filter(row => row.department === item.code).length
                 return <li key={item.code}>
                   <strong>{item.name}</strong>

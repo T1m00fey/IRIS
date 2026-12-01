@@ -111,8 +111,8 @@ export function TeamPage({ initialTab = 'employees' }: { initialTab?: Tab }) {
   const calls = contact.data?.enabled && !contact.isError ? contact.data.calls : undefined
   const hasCalls = Boolean(calls?.size)
   const configuredDepartments = contact.data?.departments.filter(item => !specializationDepartments.has(item.code)) ?? []
-  const legacyDepartments = configuredDepartments.length ? [] : analytics.data?.departments.map(row => row.department) ?? []
-  const configured = teamDepartments(configuredDepartments, people, legacyDepartments)
+  const observedDepartments = analytics.data?.departments.map(row => row.department).filter(code => !specializationDepartments.has(code)) ?? []
+  const configured = teamDepartments(configuredDepartments, people, observedDepartments)
   const labels = new Map(configured.map(item => [item.code, item.name]))
   const statusCounts = new Map<EmployeeStatus, number>()
   for (const person of people) statusCounts.set(person.status, (statusCounts.get(person.status) ?? 0) + 1)

@@ -63,7 +63,7 @@ export function useLiveEvents(role: 'operator' | 'manager') {
           const keys = data.resources
           const changed = Array.isArray(keys) ? resources.filter(key => keys.includes(key)) : resources
           if (changed.includes('tickets') || changed.includes('calls')) changed.push('customers')
-          if (changed.includes('tickets') || changed.includes('employees')) changed.push('analytics')
+          if (changed.includes('calls') || changed.includes('tickets') || changed.includes('employees')) changed.push('analytics')
           invalidate([...new Set(changed)])
         } catch {
           invalidate(resources)

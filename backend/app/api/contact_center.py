@@ -20,6 +20,9 @@ from sqlalchemy.orm import Session
 from app import database
 from app.api.operations import event_payload, stream_events
 from app.core import crm, operations
+from app.core.analytics import (
+    TERMINAL_CALLS, average_seconds, completed_conversations, connected_call_ids, elapsed_microseconds, first_acceptances,
+)
 from app.core.contact_center import service
 from app.core.contact_center.models import AssignmentRecord, WorkforceRecord
 from app.core.contact_center.schemas import (
@@ -432,21 +435,17 @@ def update_case(ticket_id: str, employee_id: Operator, change: CaseUpdate) -> Ti
 
 @router.get("/analytics")
 def analytics(employee_id: Operator, db: Database) -> OperatorAnalytics:
-    durations = select(
-        AssignmentRecord.call_id,
-        func.sum(func.unixepoch(AssignmentRecord.ended_at) - func.unixepoch(AssignmentRecord.connected_at)).label("seconds"),
-    ).where(
-        AssignmentRecord.employee_id == employee_id, AssignmentRecord.connected_at.is_not(None),
-    ).group_by(AssignmentRecord.call_id).subquery()
-    handled, total, average = db.execute(select(
-        func.count(), func.coalesce(func.sum(durations.c.seconds), 0), func.avg(durations.c.seconds),
-    ).select_from(durations)).one()
+    connected = connected_call_ids(employee_id).subquery()
+    durations = completed_conversations(first_acceptances(employee_id))
+    handled = db.scalar(select(func.count()).select_from(connected))
+    total, measured = db.execute(select(func.sum(durations.c.duration), func.count())).one()
     outcomes = dict(db.execute(select(CallRecord.outcome, func.count()).join(
-        durations, durations.c.call_id == CallRecord.id,
-    ).where(CallRecord.ended_at.is_not(None)).group_by(CallRecord.outcome)).all())
+        connected, connected.c.call_id == CallRecord.id,
+    ).where(CallRecord.status.in_(TERMINAL_CALLS), elapsed_microseconds(CallRecord.started_at, CallRecord.ended_at).is_not(None))
+        .group_by(CallRecord.outcome)).all())
     return OperatorAnalytics(
-        calls_handled=handled, calls_finished=sum(outcomes.values()), total_talk_seconds=total,
-        average_talk_seconds=round(average) if average is not None else None, outcomes=outcomes,
+        calls_handled=handled, calls_finished=sum(outcomes.values()), total_talk_seconds=(total or 0) // 1_000_000,
+        average_talk_seconds=average_seconds(total, measured), outcomes=outcomes,
     )
 
 

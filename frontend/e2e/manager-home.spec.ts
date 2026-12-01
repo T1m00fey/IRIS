@@ -10,19 +10,11 @@ test.beforeEach(async ({ context }) => {
 
 test('manager home charts and voice queues use their own data', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-11-27T18:00:00+03:00'))
-  const calls = Array.from({ length: 104 }, (_, index) => ({
-    id: 'call-' + index,
-    started_at: new Date(Date.parse('2026-11-27T17:00:00+03:00') - index * 5 * 60_000).toISOString(),
-  }))
-  calls.push({ id: 'previous-day', started_at: '2026-11-26T23:50:00+03:00' })
-  await page.route('**/api/v1/calls?limit=100&offset=*', async route => {
-    const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
-    await route.fulfill({ json: { items: calls.slice(offset, offset + 100), total: calls.length, limit: 100, offset } })
-  })
-  await page.route('**/api/v1/manager/analytics?from_date=2026-11-26&to_date=2026-11-27', route => route.fulfill({ json: {
+  const hours = [0, 0, 0, 0, 0, 0, 0, 0, 7, 12, 12, 12, 12, 12, 12, 12, 12, 1, 0, 0, 0, 0, 0, 0]
+  await page.route('**/api/v1/manager/analytics?from_date=2026-11-26&to_date=2026-11-27&hourly=true', route => route.fulfill({ json: {
     daily: [
       { date: '2026-11-26', total_calls: 90, accepted_calls: 85, total_tickets: 18 },
-      { date: '2026-11-27', total_calls: 104, accepted_calls: 96, total_tickets: 26 },
+      { date: '2026-11-27', total_calls: 104, accepted_calls: 96, total_tickets: 26, hourly_calls: hours },
     ],
   } }))
 
@@ -37,7 +29,8 @@ test('manager home charts and voice queues use their own data', async ({ page })
     connection: ['available', 'offline'],
   }
   const employees = Object.entries(statuses).flatMap(([department, states]) =>
-    states.map((status, index) => ({ id: department + '-' + index, department, status })))
+    states.map((status, index) => ({ id: department + '-' + index, department, status,
+      on_shift: !(department === 'billing' && index === 0), specializations: [] })))
   await page.route('**/api/v1/employees', route => route.fulfill({ json: employees }))
   const items = [
     { call_id: 'call-1', department: 'technical_support', state: 'waiting', waiting_seconds: 60, assignment: null },
@@ -58,6 +51,8 @@ test('manager home charts and voice queues use their own data', async ({ page })
   await expect(support).toContainText('Доступно · 1')
   await expect(support).toContainText('1 мин 30 с')
   await expect(support.getByRole('progressbar')).toHaveAttribute('value', '2')
+  const billing = page.getByRole('region', { name: 'Очереди' }).getByRole('listitem').filter({ hasText: 'Платежи' })
+  await expect(billing).toContainText('Доступно · 1')
   await expect(page.getByRole('link', { name: 'Все очереди' })).toHaveAttribute('href', '/manager/contact-center')
   await expect(page.getByRole('link', { name: 'Все обращения' })).toHaveAttribute('href', '/tickets')
   await expect(page.getByRole('link', { name: 'Все инциденты' })).toHaveAttribute('href', '/incidents')

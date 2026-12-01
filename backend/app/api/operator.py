@@ -1,13 +1,13 @@
 import os
-from datetime import UTC, date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.api import contact_center
@@ -15,8 +15,11 @@ from app.api.operations import stream_events
 from app.api.operator_audio import browser_audio_available
 from app.auth import CurrentUser, require_operator, session_is_active
 from app.core import operations
+from app.core.analytics import (
+    TERMINAL_CALLS, average_seconds, completed_conversations, connected_call_ids, day_bucket, elapsed_microseconds,
+    first_acceptances, line_seconds, local_day, period_start, utc_key,
+)
 from app.core.contact_center import service
-from app.core.contact_center.models import AssignmentRecord
 from app.core.contact_center.schemas import (
     Assignment, CallControlRequest, DepartmentProfile, EmployeeProfile, Identifier, VoiceCommand,
 )
@@ -24,13 +27,12 @@ from app.core.crm import account_detail, account_detail_options, customer_summar
 from app.core.crm_models import Account, Customer
 from app.core.crm_schemas import AccountDetail, CustomerDetail
 from app.core.operations_models import CallRecord, TicketRecord
-from app.core.schemas import Call, CallDetail, CallEvent, CallStatus, Ticket, TicketStatus
+from app.core.schemas import Call, CallDetail, CallEvent, CallOutcome, CallStatus, Ticket, TicketStatus
 
 
 router = APIRouter(prefix="/api/v1/operator", tags=["Оператор"], route_class=contact_center.ContactCenterRoute)
 Database = contact_center.Database
 LIVE_CALLS = (CallStatus.RINGING, CallStatus.ACTIVE)
-MOSCOW = timezone(timedelta(hours=3))
 
 
 def current_employee_id(user: Annotated[CurrentUser, Depends(require_operator)]) -> str:
@@ -70,6 +72,7 @@ class OperatorWorkspace(BaseModel):
     history: list[Call]
     tickets: list[Ticket]
     waiting_calls: int
+    open_tickets: int
     voice_available: bool
     browser_audio_available: bool
 
@@ -80,14 +83,34 @@ class PersonalDay(BaseModel):
     resolved_tickets: int = 0
 
 
+class PersonalOutcome(BaseModel):
+    outcome: CallOutcome | Literal["resolved"]
+    count: int
+
+
+class TicketTopic(BaseModel):
+    title: str
+    count: int
+
+
+class RecentCall(BaseModel):
+    id: str
+    caller_phone_masked: str | None
+    ended_at: datetime
+    outcome: CallOutcome
+
+
 class PersonalAnalytics(BaseModel):
     from_date: date
     to_date: date
     accepted_calls: int
     resolved_tickets: int
     average_duration_seconds: int | None
-    line_seconds: int | None
+    line_seconds: int
     daily: list[PersonalDay]
+    outcomes: list[PersonalOutcome]
+    topics: list[TicketTopic]
+    recent_calls: list[RecentCall]
 
 
 @router.get("/workspace")
@@ -108,11 +131,14 @@ def workspace(employee_id: Operator) -> OperatorWorkspace:
         history = operations.list_calls(db, [
             CallRecord.status.not_in(LIVE_CALLS), CallRecord.id.in_(service.operator_call_ids(db, employee_id)),
         ], 30, 0)
-        tickets = operations.list_tickets(db, [contact_center.case_visibility(db, employee_id)], 20, 0, "newest")
+        visible = contact_center.case_visibility(db, employee_id)
+        tickets = operations.list_tickets(db, [visible], 20, 0, "newest")
+        open_tickets = db.scalar(select(func.count()).where(visible, TicketRecord.status != TicketStatus.CLOSED))
     return OperatorWorkspace(
         **context.model_dump(), calls=calls, history=history.items, tickets=tickets.items,
         current_account=current_account,
-        waiting_calls=len(waiting), voice_available=voice_available(), browser_audio_available=browser_audio_available(),
+        waiting_calls=len(waiting), open_tickets=open_tickets, voice_available=voice_available(),
+        browser_audio_available=browser_audio_available(),
     )
 
 
@@ -227,50 +253,71 @@ async def event_stream(
     )
 
 
-def local_day(value: datetime) -> date:
-    return value.replace(tzinfo=UTC).astimezone(MOSCOW).date()
-
-
-def utc_start(day: date) -> datetime:
-    return datetime.combine(day, time.min, MOSCOW).astimezone(UTC).replace(tzinfo=None)
-
-
 @router.get("/analytics")
 def personal_analytics(
     db: Database, employee_id: Operator, from_date: date | None = None, to_date: date | None = None,
 ) -> PersonalAnalytics:
-    end = to_date or local_day(operations.utc_now())
+    now = operations.utc_now()
+    end = to_date or local_day(now)
     if end < date(2, 1, 1) or end == date.max:
         raise HTTPException(status_code=422, detail="Некорректная дата завершения периода")
     start = from_date or end - timedelta(days=6)
     if end < start or (end - start).days >= 366 or start == date.min:
         raise HTTPException(status_code=422, detail="Укажите период от 1 до 366 дней")
-    lower, upper = utc_start(start), utc_start(end + timedelta(days=1))
+    start_at, end_at = period_start(start), period_start(end + timedelta(days=1))
+    lower, upper = utc_key(start_at), utc_key(end_at)
     daily = {start + timedelta(days=offset): PersonalDay(date=start + timedelta(days=offset))
              for offset in range((end - start).days + 1)}
-    accepted = db.scalars(select(AssignmentRecord.accepted_at).where(
-        AssignmentRecord.employee_id == employee_id,
-        AssignmentRecord.accepted_at >= lower, AssignmentRecord.accepted_at < upper,
-    )).all()
-    resolved = db.scalars(select(TicketRecord.closed_at).where(
+    accepted = first_acceptances(employee_id)
+    acceptance_day = day_bucket(accepted.c.accepted_at)
+    for day, count in db.execute(select(acceptance_day, func.count()).where(
+        accepted.c.accepted_at >= lower, accepted.c.accepted_at < upper,
+    ).group_by(acceptance_day)):
+        daily[date.fromisoformat(day)].accepted_calls = count
+    closure_day = day_bucket(TicketRecord.closed_at)
+    for day, count in db.execute(select(closure_day, func.count()).where(
         TicketRecord.assigned_employee_id == employee_id, TicketRecord.status == TicketStatus.CLOSED,
         TicketRecord.closed_at >= lower, TicketRecord.closed_at < upper,
-    )).all()
-    intervals = db.execute(select(AssignmentRecord.connected_at, AssignmentRecord.ended_at).where(
-        AssignmentRecord.employee_id == employee_id, AssignmentRecord.connected_at < upper,
-        or_(AssignmentRecord.ended_at > lower, AssignmentRecord.ended_at.is_(None)),
-    )).all()
-    now = operations.utc_now()
-    durations = [operations.duration_seconds(connected, ended) for connected, ended in intervals
-                 if ended is not None and lower <= connected < upper]
-    line_seconds = sum(operations.duration_seconds(max(connected, lower), min(ended or now, upper))
-                       for connected, ended in intervals)
-    for timestamp in accepted:
-        daily[local_day(timestamp)].accepted_calls += 1
-    for timestamp in resolved:
-        daily[local_day(timestamp)].resolved_tickets += 1
+        elapsed_microseconds(TicketRecord.created_at, TicketRecord.closed_at).is_not(None),
+    ).group_by(closure_day)):
+        daily[date.fromisoformat(day)].resolved_tickets = count
+    conversations = completed_conversations(accepted, lower, upper)
+    total, count = db.execute(select(func.sum(conversations.c.duration), func.count())).one()
+    visible = contact_center.case_visibility(db, employee_id)
+    history = (
+        CallRecord.id.in_(service.operator_call_ids(db, employee_id)),
+        CallRecord.id.in_(connected_call_ids(employee_id)),
+        CallRecord.status.in_(TERMINAL_CALLS),
+        CallRecord.ended_at >= lower, CallRecord.ended_at < upper,
+        elapsed_microseconds(CallRecord.started_at, CallRecord.ended_at).is_not(None),
+    )
+    resolved_call = select(TicketRecord.id).where(
+        visible, TicketRecord.call_id == CallRecord.id, TicketRecord.status == TicketStatus.CLOSED,
+        TicketRecord.closed_at < upper, elapsed_microseconds(TicketRecord.created_at, TicketRecord.closed_at).is_not(None),
+    ).correlate(CallRecord).exists()
+    outcome = case((resolved_call, "resolved"), else_=CallRecord.outcome)
+    outcomes = db.execute(select(outcome, func.count()).where(*history).group_by(outcome).order_by(outcome))
+    recent_calls = db.execute(select(
+        CallRecord.id, CallRecord.caller_phone_masked, CallRecord.ended_at, CallRecord.outcome,
+    ).where(*history).order_by(CallRecord.ended_at.desc(), CallRecord.id).limit(5))
+    topic_title = func.trim(TicketRecord.title)
+    # SQLite's built-in lower() only handles ASCII, so normalize Cyrillic in Python.
+    topic_rows = db.execute(select(topic_title, func.count()).where(
+        visible, TicketRecord.created_at >= lower, TicketRecord.created_at < upper,
+    ).group_by(topic_title).order_by(topic_title))
+    topics: dict[str, TicketTopic] = {}
+    for title, count_by_title in topic_rows:
+        title = title.strip()
+        if title:
+            topic = topics.setdefault(title.lower(), TicketTopic(title=title, count=0))
+            topic.count += count_by_title
     return PersonalAnalytics(
-        from_date=start, to_date=end, accepted_calls=len(accepted), resolved_tickets=len(resolved),
-        average_duration_seconds=round(sum(durations) / len(durations)) if durations else None,
-        line_seconds=line_seconds, daily=list(daily.values()),
+        from_date=start, to_date=end, accepted_calls=sum(day.accepted_calls for day in daily.values()),
+        resolved_tickets=sum(day.resolved_tickets for day in daily.values()),
+        average_duration_seconds=average_seconds(total, count),
+        line_seconds=line_seconds(db, employee_id, start_at, end_at, now), daily=list(daily.values()),
+        outcomes=[PersonalOutcome(outcome=result, count=quantity) for result, quantity in outcomes],
+        topics=sorted(topics.values(), key=lambda topic: (-topic.count, topic.title.lower()))[:5],
+        recent_calls=[RecentCall(id=call_id, caller_phone_masked=phone, ended_at=operations.utc(ended), outcome=result)
+                      for call_id, phone, ended, result in recent_calls],
     )
