@@ -1,5 +1,6 @@
 import json
 import os
+from sqlite3 import SQLITE_BUSY
 from collections.abc import Callable, Coroutine, Iterator
 from datetime import datetime
 from functools import partial
@@ -13,6 +14,7 @@ from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import and_, case as sql_case, func, or_, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app import database
@@ -44,6 +46,11 @@ class ContactCenterRoute(APIRoute):
                 raise HTTPException(404, str(error)) from error
             except operations.OperationConflict as error:
                 raise HTTPException(409, str(error)) from error
+            except OperationalError as error:
+                # The low byte also matches SQLite's extended BUSY error codes.
+                if getattr(error.orig, "sqlite_errorcode", 0) & 0xFF != SQLITE_BUSY:
+                    raise
+                raise HTTPException(503, "База временно занята", headers={"Retry-After": "1"}) from error
 
         return handle
 

@@ -6,7 +6,9 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.contact_center.initialize import require_schema
-from app.core.contact_center.models import AssignmentRecord, DepartmentRecord, QueueRecord, RoutingRule, WorkforceRecord
+from app.core.contact_center.models import (
+    AssignmentRecord, DepartmentRecord, QueueRecord, RoutingRule, VoiceCommandRecord, WorkforceRecord,
+)
 from app.core.contact_center.schemas import ContactCenterConfig
 from app.core.contact_center.service import LIVE, transaction
 from app.core.operations_models import EmployeeRecord
@@ -26,6 +28,11 @@ def configure(config: ContactCenterConfig) -> None:
                 QueueRecord.department == department.code, QueueRecord.state != "closed",
             ).limit(1)) is not None:
                 raise ValueError(f"В отделе {department.code} есть живые звонки")
+            if not department.enabled and db.scalar(select(VoiceCommandRecord.id).where(
+                VoiceCommandRecord.kind == "transfer", VoiceCommandRecord.payload["department"].as_string() == department.code,
+                VoiceCommandRecord.acknowledged_at.is_(None), VoiceCommandRecord.cancelled_at.is_(None),
+            ).limit(1)) is not None:
+                raise ValueError(f"В отдел {department.code} ожидается перевод")
             upsert(db, DepartmentRecord, department.model_dump(), "code")
         for rule in config.routing:
             if db.get(DepartmentRecord, rule.department) is None:

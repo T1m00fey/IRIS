@@ -94,7 +94,7 @@ class PersonalAnalytics(BaseModel):
 def workspace(employee_id: Operator) -> OperatorWorkspace:
     with service.transaction() as db:
         context = service.workspace(db, employee_id)
-        waiting = service.list_queue(db, employee_id)
+        waiting = service.list_queue(db, employee_id, refresh=False)
         calls = []
         current_account = None
         if context.call_id:
