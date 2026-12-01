@@ -1,10 +1,12 @@
 # IRIS development
 
+Run project Git commands from `IRIS/` or a task worktree. The surrounding workspace folder contains the archive and local task directories.
+
 ## Worktrees and branches
 
-- Use one Git worktree and one unique `codex/<task>` branch per task. The primary checkout is for verified upstream `main` and repository administration.
-- Put new task checkouts under `worktrees/` in the primary checkout. Start parallel tasks from the same reviewed base. Use `codex/worktree-base` for this local setup. It adds these rules to the pinned stable GitHub commit. When updating that base, review the new upstream commit and advance it explicitly before starting a new batch.
-- From the primary checkout in PowerShell, run `git worktree add -b codex/<task> "worktrees/<task>" codex/worktree-base`. Open the resulting directory as the working directory for the task. Before editing, verify it with `git rev-parse --show-toplevel` and `git branch --show-current`.
+- Use one Git worktree and one unique `codex/<task>` branch per task. The `IRIS/` checkout is for verified upstream `main` and repository administration.
+- Put new task checkouts in the sibling `worktrees/` directory. Start parallel tasks from the same reviewed base. Use `codex/worktree-base` for this local setup. It adds these rules to the pinned stable GitHub commit. When updating that base, review the new upstream commit and advance it explicitly before starting a new batch.
+- From the workspace folder that contains `IRIS/` and `worktrees/`, run `git -C IRIS worktree add -b codex/<task> "../worktrees/<task>" codex/worktree-base`. Open the resulting directory as the working directory for the task. Before editing, verify it with `git rev-parse --show-toplevel` and `git branch --show-current`.
 - Before moving or archiving a checkout, verify that no task uses it. Preserve staged, unstaged, untracked and ignored project data and any unique commits.
 
 ## Local test isolation
