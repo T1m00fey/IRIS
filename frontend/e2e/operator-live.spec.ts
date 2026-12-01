@@ -188,12 +188,15 @@ test('a denied microphone leaves the offer available for another accept attempt'
   expect(login.ok()).toBeTruthy()
   await context.grantPermissions(['microphone'])
   await page.addInitScript(() => {
-    const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
-    navigator.mediaDevices.getUserMedia = async constraints => {
+    navigator.mediaDevices.getUserMedia = async () => {
       if (!sessionStorage.getItem('iris-test-microphone-permitted')) {
         throw new DOMException('Testing microphone denial', 'NotAllowedError')
       }
-      return getUserMedia(constraints)
+      const audio = new AudioContext()
+      const stream = audio.createMediaStreamDestination().stream
+      void audio.resume()
+      addEventListener('pagehide', () => { void audio.close() }, { once: true })
+      return stream
     }
   })
   await page.route('**/api/v1/operator/workspace', async route => {

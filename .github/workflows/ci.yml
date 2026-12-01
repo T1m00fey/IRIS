@@ -1,0 +1,140 @@
+name: IRIS CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: '3.14.7'
+  NODE_VERSION: '24.19.0'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+
+jobs:
+  python:
+    name: Backend and Voice
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: deploy/requirements.lock
+      - name: Install and validate runtime dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r deploy/requirements.lock
+          python -m pip check
+          python -m pip install --dry-run -c deploy/requirements.lock -r backend/requirements.txt -r voice/requirements.txt
+      - name: Check code and audit dependencies
+        run: |
+          python -m venv .qa-venv
+          .qa-venv/bin/python -m pip install ruff==0.17.6 pip-audit==2.10.1
+          .qa-venv/bin/ruff check --select E9,F63,F7,F82 backend voice scripts
+          .qa-venv/bin/ruff check scripts
+          python -m compileall -q backend voice scripts
+          .qa-venv/bin/pip-audit --require-hashes -r deploy/requirements.lock
+      - name: Run Backend tests
+        env:
+          PYTHONPATH: backend
+          DATABASE_PATH: ${{ runner.temp }}/iris-core.sqlite3
+        run: python -m unittest discover -s backend/tests -v
+      - name: Run Voice tests
+        env:
+          PYTHONPATH: voice/app
+          IRIS_DB_PATH: ${{ runner.temp }}/iris-voice.sqlite3
+        run: python -m unittest discover -s voice/tests -v
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install, audit and build (TypeScript and Vite)
+        working-directory: frontend
+        run: |
+          npm ci --no-audit
+          npm audit --audit-level=high
+          npm run build
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Release build and browser tests
+    needs: [python, frontend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      IRIS_E2E_URL: http://127.0.0.1:28173
+      IRIS_E2E_WRITE: '1'
+      PLAYWRIGHT_HTML_OPEN: never
+      IRIS_E2E_VOICE_TOKEN: iris-ci-synthetic-voice
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - name: Build release bundle
+        run: bash scripts/build-release.sh .test-data/release
+      - name: Verify deployment, recovery and rollback
+        run: bash scripts/check-deploy.sh .test-data/release
+      - name: Run Playwright against the release
+        working-directory: frontend
+        run: |
+          npm ci --no-audit
+          npx playwright install --with-deps chromium
+          npm run test:e2e -- --reporter=line,html
+      - name: Upload browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: playwright-diagnostics
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7
+      - name: Print container logs on failure
+        if: failure()
+        run: |
+          docker ps -a --filter label=com.docker.compose.project=iris-staging -q | \
+            xargs -r -n 1 docker logs --tail 100
+      - name: Upload tested release
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: iris-linux-amd64-${{ github.sha }}
+          path: .test-data/release/
+          if-no-files-found: error
+          retention-days: 30

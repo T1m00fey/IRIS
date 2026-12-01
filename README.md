@@ -109,4 +109,6 @@ npm run test:e2e
 
 </details>
 
+[CI, сборка выпуска, развёртывание и откат](docs/DEVOPS.md)
+
 [Архитектура](docs/ARCHITECTURE.md) · [Подключение телефонии](docs/VOICE_CORE_INTEGRATION.md) · [Миграция SQLite](docs/DATA_MODEL.md#миграция-sqlite) · [Роли](docs/ROLE_PERMISSIONS.md) · [OpenAPI](contracts/openapi.json)
