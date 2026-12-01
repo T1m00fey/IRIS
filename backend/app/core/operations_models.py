@@ -25,7 +25,7 @@ class CallRecord(Base):
     account_number: Mapped[str | None] = mapped_column(ForeignKey("accounts.number"), index=True)
     caller_phone_masked: Mapped[str | None]
     caller_phone_digest: Mapped[str | None]
-    identity_confirmed_at: Mapped[datetime | None]
+    voice_lookup: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     asterisk_managed: Mapped[bool] = mapped_column(server_default=false())
     started_at: Mapped[datetime] = mapped_column(index=True)
     connected_at: Mapped[datetime | None]

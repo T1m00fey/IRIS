@@ -165,7 +165,6 @@ class AIAction(BaseModel):
 class CallDetail(Call):
     handoff: Handoff | None
     can_join: bool
-    identity_confirmed: bool = False
     summary_reviewed_at: datetime | None = None
     transcript: list[CallMessage] = Field(default_factory=list)
     crm_checks: list[VerifiedFact] = Field(default_factory=list)

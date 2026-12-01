@@ -89,15 +89,19 @@ def start_call(provider_call_id: Identifier, caller_phone: str | None = None) ->
 def mark_connected(call_id: str) -> Call:
     with write_session() as db:
         record = require_call(db, call_id)
-        if record.status == CallStatus.RINGING:
-            record.connected_at = utc_now()
-            record.status = CallStatus.ACTIVE
-            record.phase = CallPhase.AI_ACTIVE
-            db.add(OperationEvent(
-                call_id=call_id, type="call.connected", created_at=record.connected_at,
-                details="Звонок принят", resources=["calls", "dashboard"],
-            ))
+        connect_call(db, record)
         return current_call(db, record)
+
+
+def connect_call(db: Session, record: CallRecord) -> None:
+    if record.status == CallStatus.RINGING:
+        record.connected_at = utc_now()
+        record.status = CallStatus.ACTIVE
+        record.phase = CallPhase.AI_ACTIVE
+        db.add(OperationEvent(
+            call_id=record.id, type="call.connected", created_at=record.connected_at,
+            details="Звонок принят", resources=["calls", "dashboard"],
+        ))
 
 
 def append_message(call_id: str, message: MessageInput) -> CallMessage:
@@ -251,6 +255,7 @@ def _finish_live_call(db: Session, record: CallRecord, status: FinalStatus, outc
         raise OperationConflict("Подтверждённое обращение для звонка отсутствует")
     record.ended_at = utc_now()
     record.caller_phone_digest = None
+    record.voice_lookup = None
     record.status = status
     record.phase = None
     record.outcome = outcome

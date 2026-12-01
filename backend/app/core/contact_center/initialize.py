@@ -32,7 +32,7 @@ SPECIALIZATION_QUEUES = {
 LEGACY_COLUMNS = {
     "calls": {
         "caller_phone_digest": "VARCHAR",
-        "identity_confirmed_at": "DATETIME",
+        "voice_lookup": "JSON",
         "asterisk_managed": "BOOLEAN NOT NULL DEFAULT 0",
     },
     "cc_workforce": {
@@ -96,7 +96,7 @@ def initialize() -> None:
             for column, definition in additions.items():
                 if column not in columns:
                     connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-        if "calls" in names and "identity_confirmed_at" not in legacy_call_columns:
+        if "calls" in names and {"identity_confirmed_at", "voice_lookup"}.isdisjoint(legacy_call_columns):
             if "tickets" in names:
                 connection.exec_driver_sql(
                     "UPDATE tickets SET customer_id = NULL, account_number = NULL WHERE call_id IN "

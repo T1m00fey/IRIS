@@ -8,7 +8,7 @@ from unittest.mock import patch
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core import voice_identity, call_ingest, operations
+from app.core import call_ingest, operations
 from app.core.contact_center.initialize import add_default_departments
 from app.core.contact_center.models import VoiceReceipt
 from app.core.crm_seed import seed_crm
@@ -155,8 +155,6 @@ class OperationsTest(TestCase):
 
             active = call_ingest.mark_connected(call.id)
             self.assertEqual(active.phase, CallPhase.AI_ACTIVE)
-            with call_ingest.write_session() as db:
-                voice_identity.confirm(db, call.id, "100042", "test-manager")
             message = call_ingest.MessageInput(event_id="provider-event-1", speaker="customer", text="Да, передайте.")
             with ThreadPoolExecutor(max_workers=2) as executor:
                 first, second = executor.map(lambda _: call_ingest.append_message(call.id, message), range(2))
@@ -172,7 +170,7 @@ class OperationsTest(TestCase):
             with self.assertRaises(operations.RecordNotFound):
                 operations.get_ticket(self.db, handoff.ticket_id)
 
-            confirmed = call_ingest.confirm_ticket(call.id, handoff, first.id, Department.BILLING, "100042")
+            confirmed = call_ingest.confirm_ticket(call.id, handoff, first.id, Department.BILLING)
             saved = operations.get_call(self.db, call.id)
             self.assertEqual(saved.phase, CallPhase.WAITING_FOR_OPERATOR)
             self.assertEqual(saved.handoff.confirmed_at, first.created_at)
@@ -187,5 +185,5 @@ class OperationsTest(TestCase):
 
             events = operations.get_call(self.db, call.id).events
             self.assertEqual([event.type for event in events], [
-                "call.started", "call.connected", "call.identified", "call.transcript", "ticket.created", "call.ended",
+                "call.started", "call.connected", "call.transcript", "ticket.created", "call.ended",
             ])

@@ -5,7 +5,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 const voiceToken = process.env.IRIS_E2E_VOICE_TOKEN
 const screenshots = process.env.IRIS_E2E_VOICE_SCREENSHOTS
 
-test.skip(!voiceToken, 'Requires a fresh demo SQLite with Contact Center and a local test Voice token')
+test.skip(!voiceToken, 'Requires demo Core, synthetic Voice accounts, and a local test Voice token')
 test.use({ launchOptions: { args: ['--use-fake-device-for-media-stream'] } })
 
 async function capture(page: Page, name: string) {
@@ -57,10 +57,7 @@ test('operator receives an SSE offer and controls the live call while reading hi
       }) as { id: string }
       const path = '/calls/' + call.id
       await voice(context.request, path + '/connected')
-      const confirmation = await managerContext.request.post('/api/v1' + path + '/confirm-identity', {
-        data: { account_number: account },
-      })
-      expect(confirmation.status()).toBe(204)
+      expect(await voice(context.request, path + '/customer-search', { account_number: account })).toEqual({ status: 'matched' })
       const message = await voice(context.request, path + '/messages', { event_id: 'consent', speaker: 'customer', text: 'Да, передайте звонок в поддержку.' })
       await voice(context.request, path + '/summary', { event_id: 'summary', summary: 'Учебный звонок. Восстановить связь после оплаты.' })
       if (options.withHandoff) {
@@ -73,7 +70,7 @@ test('operator receives an SSE offer and controls the live call while reading hi
             verified_facts: [{ text: 'Услуга активна', source: 'crm', checked_at: new Date().toISOString() }],
             open_question: 'Проверить индикатор LOS', secondary_questions: [], confirmed_at: new Date().toISOString(),
           },
-          confirmation_message_id: message.id, department: 'technical_support', account_number: account,
+          confirmation_message_id: message.id, department: 'technical_support',
         })
       }
       await voice(context.request, path + '/handoff', { event_id: 'handoff', department: 'technical_support', priority: 'high' })
@@ -101,7 +98,7 @@ test('operator receives an SSE offer and controls the live call while reading hi
         summary: 'Учебный звонок. Восстановить связь после оплаты.', customer_report: 'Связь пропала после оплаты.',
         verified_facts: [], open_question: 'Когда появится связь?', secondary_questions: [], confirmed_at: new Date().toISOString(),
       },
-      confirmation_message_id: messageId, department: 'technical_support', account_number: '100045',
+      confirmation_message_id: messageId, department: 'technical_support',
     })
     await voice(context.request, first + '/finish', { status: 'completed', outcome: 'ticket_created' })
     await expect(page.getByRole('combobox', { name: 'Рабочий статус' })).toHaveValue('available')
@@ -112,19 +109,14 @@ test('operator receives an SSE offer and controls the live call while reading hi
     await historyRow.click()
     await expect(page).toHaveURL(new RegExp(first.split('/').at(-1) + '$'))
     await expect(page.getByRole('link', { name: 'Открыть обращение' })).toBeVisible()
-    await expect(page.getByRole('link', { name: 'Открыть профиль клиента' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Открыть профиль клиента' })).toHaveCount(0)
     await capture(page, 'operator-workspace-history')
     await page.getByRole('link', { name: 'Открыть обращение' }).click()
     await expect(page.getByRole('heading', { name: 'Содержание обращения' })).toBeVisible()
     await capture(page, 'operator-ticket')
     await page.goBack()
-    await page.getByRole('link', { name: 'Открыть профиль клиента' }).click()
-    await expect(page.getByRole('heading', { name: 'Контактные данные' })).toBeVisible()
-    await capture(page, 'operator-customer')
-    await page.goBack()
 
     const { path: second } = await createCall('100042', { withHandoff: true })
-    await expect(activeCalls.getByText('Анна Петрова', { exact: true })).toBeVisible()
     await expect(banner.getByText('Входящий звонок')).toBeVisible()
     await capture(page, 'operator-workspace-offer')
     await connectCall(second)
@@ -141,7 +133,7 @@ test('operator receives an SSE offer and controls the live call while reading hi
     await expect(page).toHaveURL(new RegExp(second.split('/').at(-1) + '$'))
     await expect(page.getByRole('heading', { name: 'Сводка ИИ' })).toBeVisible()
     await capture(page, 'operator-workspace-connected')
-    const connectedRow = activeCalls.getByRole('row').filter({ hasText: 'Анна Петрова' })
+    const connectedRow = activeCalls.getByRole('row').filter({ hasText: 'Александра Орлова' })
     await expect(connectedRow.getByText('Разговор с оператором')).toBeVisible()
     await expect(connectedRow.getByText('Александра Орлова')).toBeVisible()
     await capture(manager, 'contact-center-active')
@@ -156,36 +148,26 @@ test('operator receives an SSE offer and controls the live call while reading hi
   }
 })
 
-test('operator sees the account only after staff confirmation', async ({ page, context, browser }) => {
-  const login = await context.request.post('/api/v1/auth/login', { data: { username: 'operator', password: 'iris-operator' } })
-  expect(login.ok()).toBeTruthy()
-  const call = await voice(context.request, '/calls', {
-    provider_call_id: 'iris-caller-qa-' + randomUUID(), caller_phone: '+70000000042',
+test('Voice reads a synthetic account after a unique match without a manager session', async ({ request }) => {
+  const call = await voice(request, '/calls', {
+    provider_call_id: 'iris-caller-qa-' + randomUUID(), caller_phone: '+70000000046',
   }) as { id: string }
   const path = '/calls/' + call.id
-  await voice(context.request, path + '/connected')
-  expect(await voice(context.request, path + '/customer-search', {})).toEqual({ status: 'matched' })
-  await voice(context.request, path + '/handoff', { event_id: 'handoff', department: 'technical_support' })
-  const manager = await browser.newContext({ baseURL: test.info().project.use.baseURL })
   try {
-    await page.goto('/workspace')
-    const banner = page.getByRole('region', { name: 'Текущий звонок' })
-    await expect(banner.getByText('Входящий звонок')).toBeVisible()
-    await expect(banner.getByRole('heading', { name: 'Анна Петрова' })).toHaveCount(0)
-    await banner.getByRole('button', { name: 'Принять звонок' }).click()
-    const customer = page.getByRole('complementary', { name: 'Данные клиента' })
-    await expect(customer.getByText('Домашний 200')).toHaveCount(0)
-    const login = await manager.request.post('/api/v1/auth/login', { data: { username: 'manager', password: 'iris-manager' } })
-    expect(login.ok()).toBeTruthy()
-    const managerPage = await manager.newPage()
-    await managerPage.goto(path)
-    await managerPage.getByRole('textbox', { name: 'Номер договора' }).fill('100042')
-    await managerPage.getByRole('button', { name: 'Подтвердить личность' }).click()
-    await expect(customer.getByText('Домашний 200')).toBeVisible()
-    await expect(customer.getByRole('link', { name: 'Открыть профиль клиента' })).toBeVisible()
+    const connected = await voice(request, path + '/connected')
+    expect(connected.customer_lookup).toEqual({ status: 'needs_clarification' })
+    const readAccount = () => request.get('/api/v1/voice' + path + '/account?field=balance_kopecks', {
+      headers: voiceHeaders(path),
+    })
+    expect((await readAccount()).status()).toBe(409)
+    expect(await voice(request, path + '/customer-search', {
+      use_incoming_phone: true, account_number: '100047',
+    })).toEqual({ status: 'matched' })
+    const account = await readAccount()
+    expect(account.ok()).toBeTruthy()
+    expect(await account.json()).toEqual({ data_source: 'synthetic', balance_kopecks: 18000 })
   } finally {
-    await manager.close()
-    await voice(context.request, path + '/finish', { status: 'completed', outcome: 'unresolved' })
+    await voice(request, path + '/finish', { status: 'completed', outcome: 'unresolved' })
   }
 })
 

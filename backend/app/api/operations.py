@@ -7,15 +7,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.auth import CurrentUser, require_manager, same_browser_origin, session_is_active
 from app.core import operations as core
-from app.core import voice_identity
-from app.core.call_ingest import Identifier
 from app.core.contact_center import service
 from app.core.contact_center.models import WorkforceRecord
 from app.core.contact_center.schemas import SpecializationsUpdate
@@ -34,12 +31,6 @@ PageSize = Annotated[int, Query(ge=1, le=100)]
 PageOffset = Annotated[int, Query(ge=0)]
 Manager = Annotated[CurrentUser, Depends(require_manager)]
 event_connections = ConnectionLimit(4, 64)
-
-
-class IdentityConfirmation(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    account_number: Identifier
 
 
 @router.get("/calls", response_model=CallList)
@@ -96,28 +87,6 @@ def confirm_summary(call_id: str, db: Database) -> CallDetail:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except core.OperationConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-
-
-@router.post("/calls/{call_id}/confirm-identity", status_code=204)
-def confirm_identity(call_id: Identifier, change: IdentityConfirmation, manager: Manager) -> None:
-    try:
-        with service.transaction() as db:
-            voice_identity.confirm(db, call_id, change.account_number, manager.id)
-    except core.RecordNotFound as error:
-        raise HTTPException(404, str(error)) from error
-    except core.OperationConflict as error:
-        raise HTTPException(409, str(error)) from error
-
-
-@router.delete("/calls/{call_id}/confirm-identity", status_code=204)
-def revoke_identity(call_id: Identifier, manager: Manager) -> None:
-    try:
-        with service.transaction() as db:
-            voice_identity.revoke(db, call_id, manager.id)
-    except core.RecordNotFound as error:
-        raise HTTPException(404, str(error)) from error
-    except core.OperationConflict as error:
-        raise HTTPException(409, str(error)) from error
 
 
 @router.get("/tickets", response_model=TicketList)

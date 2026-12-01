@@ -90,7 +90,6 @@ def get_call(db: Session, call_id: str) -> CallDetail:
     now = utc_now()
     return CallDetail(
         **call_item(record, customer_name).model_dump(), handoff=handoff, can_join=False,
-        identity_confirmed=record.identity_confirmed_at is not None,
         summary_reviewed_at=utc(record.summary_reviewed_at), transcript=call_messages(db, call_id),
         crm_checks=checks, ai_actions=[
             AIAction(action=fact.source, created_at=fact.checked_at, result=fact.text) for fact in checks

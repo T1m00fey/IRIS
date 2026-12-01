@@ -1,9 +1,10 @@
 import json
 import os
 from secrets import compare_digest
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PositiveInt, StringConstraints
 
@@ -65,8 +66,13 @@ class RegisteredCall(Call):
     context_token: str
 
 
-class CustomerMatch(BaseModel):
-    status: voice_identity.LookupStatus
+class ConnectedCall(Call):
+    customer_lookup: voice_identity.CustomerMatch | None
+
+
+class VoiceAccessDenied(BaseModel):
+    detail: str
+    next_action: Literal["handoff_to_specialist"] | None = None
 
 
 def public_call(call: Call) -> Call:
@@ -159,20 +165,28 @@ def start_call(data: StartCall) -> RegisteredCall:
 
 
 @router.post("/calls/{call_id}/connected")
-def mark_connected(call_id: CallContext) -> Call:
-    return public_call(call_ingest.mark_connected(call_id))
+def mark_connected(call_id: CallContext) -> ConnectedCall:
+    call, lookup = voice_identity.connect_and_search(call_id)
+    return ConnectedCall(**public_call(call).model_dump(), customer_lookup=lookup)
 
 
 @router.post("/calls/{call_id}/customer-search", responses={429: {"description": "Лимит поиска исчерпан"}})
-def search_customer(call_id: CallContext, data: voice_identity.CustomerSearch) -> CustomerMatch:
+def search_customer(call_id: CallContext, data: voice_identity.CustomerSearch) -> voice_identity.CustomerMatch:
     if not lookup_limit.take(call_id):
         raise HTTPException(429, "Лимит поиска клиента исчерпан", headers={"Retry-After": "300"})
-    return CustomerMatch(status=voice_identity.search(call_id, data))
+    return voice_identity.search(call_id, data)
 
 
-@router.get("/calls/{call_id}/account", response_model_exclude_none=True)
-def get_account_details(call_id: CallContext) -> voice_identity.VoiceAccount:
-    return voice_identity.account_for_voice(call_id)
+@router.get("/calls/{call_id}/account", response_model=voice_identity.VoiceAccount, response_model_exclude_none=True, responses={
+    403: {"description": "Требуется контекст текущего звонка или перевод к специалисту", "model": VoiceAccessDenied},
+})
+def get_account_details(call_id: CallContext, field: Annotated[voice_identity.AccountField | None, Query()] = None):
+    try:
+        return voice_identity.account_for_voice(call_id, field)
+    except voice_identity.SpecialistRequired:
+        return JSONResponse(VoiceAccessDenied(
+            detail="Для доступа к данным счёта нужен специалист", next_action="handoff_to_specialist",
+        ).model_dump(), status_code=403)
 
 
 @router.post("/calls/{call_id}/messages")

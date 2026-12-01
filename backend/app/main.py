@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
@@ -24,7 +24,7 @@ from app.core.contact_center import service
 from app.core.contact_center.initialize import add_default_departments, initialize, require_schema
 from app.core.crm_seed import seed_crm
 from app.core.operations_seed import seed_operations
-from app.core.voice_identity import enabled_account_fields
+from app.core.voice_identity import synthetic_accounts
 from app.database import DATABASE_PATH, SessionLocal
 from app.security import AccessLogFilter, SecurityMiddleware
 
@@ -49,38 +49,38 @@ async def run_dispatcher() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if service.enabled():
-        enabled_account_fields()
-        service.timeout("IRIS_ASSIGNMENT_TIMEOUT_SECONDS", 15)
-        service.timeout("IRIS_CONNECTION_TIMEOUT_SECONDS", 30)
-    new_database = DATABASE_PATH == ":memory:" or not Path(DATABASE_PATH).exists()
-    if new_database:
-        initialize()
-    else:
-        require_schema()
-    with SessionLocal.begin() as session:
-        if service.enabled() and not new_database:
-            add_default_departments(session, specializations_only=True)
-        if demo_enabled():
-            seed_crm(session)
-            seed_operations(session)
-        seed_auth(session)
-    if service.enabled():
-        with service.transaction() as session:
-            service.release_legacy_wrap_up(session)
-    dispatcher = asyncio.create_task(run_dispatcher()) if service.enabled() else None
-    try:
-        yield
-    finally:
-        if dispatcher is not None:
-            dispatcher.cancel()
-            with suppress(asyncio.CancelledError):
-                await dispatcher
+    with synthetic_accounts() if service.enabled() else nullcontext():
+        if service.enabled():
+            service.timeout("IRIS_ASSIGNMENT_TIMEOUT_SECONDS", 15)
+            service.timeout("IRIS_CONNECTION_TIMEOUT_SECONDS", 30)
+        new_database = DATABASE_PATH == ":memory:" or not Path(DATABASE_PATH).exists()
+        if new_database:
+            initialize()
+        else:
+            require_schema()
+        with SessionLocal.begin() as session:
+            if service.enabled() and not new_database:
+                add_default_departments(session, specializations_only=True)
+            if demo_enabled():
+                seed_crm(session)
+                seed_operations(session)
+            seed_auth(session)
+        if service.enabled():
+            with service.transaction() as session:
+                service.release_legacy_wrap_up(session)
+        dispatcher = asyncio.create_task(run_dispatcher()) if service.enabled() else None
+        try:
+            yield
+        finally:
+            if dispatcher is not None:
+                dispatcher.cancel()
+                with suppress(asyncio.CancelledError):
+                    await dispatcher
 
 
 app = FastAPI(
     title="IRIS API",
-    version="0.3.0",
+    version="0.4.0",
     description=(
         "Единый API CRM и Contact Center Core. Кабинеты используют сессию IRIS и SSE. "
         "Сервисные вызовы Voice используют отдельный Bearer-токен."

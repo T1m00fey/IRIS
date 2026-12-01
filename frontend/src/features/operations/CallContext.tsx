@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Headset, Sparkles, VolumeX } from 'lucide-react'
-import { useState } from 'react'
 import { Link } from 'react-router'
 import { api } from '../../api/client'
 import { StatusBadge } from '../../components/StatusBadge'
@@ -88,7 +87,6 @@ export function CallRecord({ call }: { call: CallDetail }) {
         <div><dt>Фаза · Результат</dt><dd>{call.phase ? phases[call.phase] : '—'} · {outcomes[call.outcome]}</dd></div>
         <div><dt>Начало · Длительность</dt><dd>{formatDate(call.started_at)} · {formatDuration(call.duration_seconds)}</dd></div>
       </dl>
-      {call.status === 'active' && <ConfirmCallerIdentity key={call.id} call={call} />}
     </section>
     {call.customer_id && call.account_number && <section className="panel content-panel"><h2>Подключение</h2>
       {account ? <dl className="key-values">
@@ -104,37 +102,6 @@ export function CallRecord({ call }: { call: CallDetail }) {
       </li>)}</ul>}
     </section>
   </div>
-}
-
-function ConfirmCallerIdentity({ call }: { call: CallDetail }) {
-  const [accountNumber, setAccountNumber] = useState('')
-  const client = useQueryClient()
-  const path = '/api/v1/calls/' + encodeURIComponent(call.id) + '/confirm-identity'
-  const confirmation = useMutation({
-    mutationFn: (revoke: boolean) => api<void>(path, revoke ? { method: 'DELETE' } : {
-      method: 'POST', body: JSON.stringify({ account_number: accountNumber.trim() }),
-    }),
-    onSuccess: () => {
-      setAccountNumber('')
-      void client.invalidateQueries({ queryKey: ['calls'] })
-    },
-  })
-  if (call.identity_confirmed) return <div className="actions">
-    <Button disabled={confirmation.isPending} onClick={() => confirmation.mutate(true)}>Отозвать подтверждение</Button>
-    {confirmation.isError && <p className="alert" role="alert">{confirmation.error.message}</p>}
-  </div>
-  return <form onSubmit={event => {
-    event.preventDefault()
-    confirmation.mutate(false)
-  }}>
-    <p className="inline-empty">Проверьте личность по утверждённой процедуре перед подтверждением счёта.</p>
-    <div className="actions">
-      <input className="field" aria-label="Номер договора" placeholder="Номер договора" value={accountNumber}
-        maxLength={255} required onChange={event => setAccountNumber(event.target.value)} />
-      <Button type="submit" disabled={!accountNumber.trim() || confirmation.isPending}>Подтвердить личность</Button>
-    </div>
-    {confirmation.isError && <p className="alert" role="alert">{confirmation.error.message}</p>}
-  </form>
 }
 
 export function CallChecks({ call }: { call: CallDetail }) {

@@ -3,7 +3,7 @@
   "info": {
     "title": "IRIS API",
     "description": "Единый API CRM и Contact Center Core. Кабинеты используют сессию IRIS и SSE. Сервисные вызовы Voice используют отдельный Bearer-токен.",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -1112,110 +1112,6 @@
                 }
               }
             }
-          },
-          "401": {
-            "description": "Требуется вход"
-          },
-          "403": {
-            "description": "Требуются права руководителя"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/calls/{call_id}/confirm-identity": {
-      "post": {
-        "tags": [
-          "Операции"
-        ],
-        "summary": "Confirm Identity",
-        "operationId": "confirm_identity_api_v1_calls__call_id__confirm_identity_post",
-        "security": [
-          {
-            "IrisSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "call_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "title": "Call Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/IdentityConfirmation"
-              }
-            }
-          }
-        },
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "401": {
-            "description": "Требуется вход"
-          },
-          "403": {
-            "description": "Требуются права руководителя"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "tags": [
-          "Операции"
-        ],
-        "summary": "Revoke Identity",
-        "operationId": "revoke_identity_api_v1_calls__call_id__confirm_identity_delete",
-        "security": [
-          {
-            "IrisSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "call_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "title": "Call Id"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Successful Response"
           },
           "401": {
             "description": "Требуется вход"
@@ -3872,7 +3768,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Call"
+                  "$ref": "#/components/schemas/ConnectedCall"
                 }
               }
             }
@@ -4025,6 +3921,29 @@
             }
           },
           {
+            "name": "field",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "balance_kopecks",
+                    "tariff_name",
+                    "latest_payment_status",
+                    "service_outage",
+                    "active_incidents"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Field"
+            }
+          },
+          {
             "name": "x-iris-call-context",
             "in": "header",
             "required": false,
@@ -4058,7 +3977,14 @@
             "description": "Нужен сервисный токен Voice"
           },
           "403": {
-            "description": "Требуется контекст текущего звонка"
+            "description": "Требуется контекст текущего звонка или перевод к специалисту",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceAccessDenied"
+                }
+              }
+            }
           },
           "404": {
             "description": "Звонок или связанная запись не найдены"
@@ -5633,11 +5559,6 @@
             "type": "boolean",
             "title": "Can Join"
           },
-          "identity_confirmed": {
-            "type": "boolean",
-            "title": "Identity Confirmed",
-            "default": false
-          },
           "summary_reviewed_at": {
             "anyOf": [
               {
@@ -6048,6 +5969,163 @@
         ],
         "title": "ConfirmTicket"
       },
+      "ConnectedCall": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CallStatus"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallPhase"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CallOutcome"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Department"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "caller_phone_masked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Phone Masked"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "customer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Id"
+          },
+          "customer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Name"
+          },
+          "account_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Number"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Seconds"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "customer_lookup": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CustomerMatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "phase",
+          "outcome",
+          "department",
+          "caller_phone_masked",
+          "started_at",
+          "connected_at",
+          "ended_at",
+          "customer_lookup"
+        ],
+        "title": "ConnectedCall"
+      },
       "ContactCenterSnapshot": {
         "properties": {
           "enabled": {
@@ -6378,6 +6456,11 @@
               }
             ],
             "title": "Account Number"
+          },
+          "use_incoming_phone": {
+            "type": "boolean",
+            "title": "Use Incoming Phone",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -7028,22 +7111,6 @@
         ],
         "title": "Handoff"
       },
-      "IdentityConfirmation": {
-        "properties": {
-          "account_number": {
-            "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "title": "Account Number"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "account_number"
-        ],
-        "title": "IdentityConfirmation"
-      },
       "IncidentDetail": {
         "properties": {
           "id": {
@@ -7539,11 +7606,6 @@
           "can_join": {
             "type": "boolean",
             "title": "Can Join"
-          },
-          "identity_confirmed": {
-            "type": "boolean",
-            "title": "Identity Confirmed",
-            "default": false
           },
           "summary_reviewed_at": {
             "anyOf": [
@@ -8716,8 +8778,50 @@
         ],
         "title": "VerifiedFact"
       },
+      "VoiceAccessDenied": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "next_action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "handoff_to_specialist"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Action"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "VoiceAccessDenied"
+      },
       "VoiceAccount": {
         "properties": {
+          "data_source": {
+            "type": "string",
+            "const": "synthetic",
+            "title": "Data Source",
+            "default": "synthetic"
+          },
+          "balance_kopecks": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Balance Kopecks"
+          },
           "tariff_name": {
             "anyOf": [
               {
@@ -8729,6 +8833,23 @@
             ],
             "title": "Tariff Name"
           },
+          "latest_payment_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "credited",
+                  "pending",
+                  "failed",
+                  "no_payments"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Payment Status"
+          },
           "service_outage": {
             "anyOf": [
               {
@@ -8739,6 +8860,20 @@
               }
             ],
             "title": "Service Outage"
+          },
+          "active_incidents": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/VoiceIncident"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Incidents"
           }
         },
         "type": "object",
@@ -8914,6 +9049,41 @@
           "confirmed_at"
         ],
         "title": "VoiceHandoff"
+      },
+      "VoiceIncident": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "investigating"
+            ],
+            "title": "Status"
+          },
+          "estimated_resolution_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Resolution At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "status",
+          "estimated_resolution_at"
+        ],
+        "title": "VoiceIncident"
       },
       "Workspace": {
         "properties": {
