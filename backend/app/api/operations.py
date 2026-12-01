@@ -165,11 +165,36 @@ async def event_stream(request: Request, last_event_id: Annotated[str | None, He
     return await stream_events(request, last_event_id, events_after, session_is_active)
 
 
+MAX_SSE_STREAMS_PER_CLIENT = 5
+_active_sse_streams: dict[str, int] = {}
+
+
+def active_sse_stream_count() -> int:
+    return sum(_active_sse_streams.values())
+
+
+def _sse_client_key(request: Request) -> str:
+    cookie = request.cookies.get("iris_session")
+    if cookie:
+        return f"cookie:{hash(cookie)}"
+    auth = request.headers.get("authorization")
+    if auth:
+        return f"auth:{hash(auth)}"
+    host = request.client.host if request.client else "unknown"
+    return f"ip:{host}"
+
+
 async def stream_events(
     request: Request, last_event_id: str | None,
     load_events: Callable[[int], list[tuple[int, str | None]]],
     authorized: Callable[[Request], bool] | None = None,
 ) -> StreamingResponse:
+    client_key = _sse_client_key(request)
+    active = _active_sse_streams.get(client_key, 0)
+    if active >= MAX_SSE_STREAMS_PER_CLIENT:
+        raise HTTPException(status_code=429, detail="Слишком много открытых потоков событий")
+    _active_sse_streams[client_key] = active + 1
+
     latest = await run_in_threadpool(latest_event_id)
     try:
         cursor = min(max(0, int(last_event_id)), latest) if last_event_id else latest
@@ -178,20 +203,27 @@ async def stream_events(
 
     async def stream():
         nonlocal cursor
-        yield "retry: 2000\n\n"
-        last_send = monotonic()
-        while not await request.is_disconnected():
-            if authorized is not None and not await run_in_threadpool(authorized, request):
-                return
-            events = await run_in_threadpool(load_events, cursor)
-            for cursor, payload in events:
-                if payload is not None:
-                    yield f"id: {cursor}\nevent: change\ndata: {payload}\n\n"
+        try:
+            yield "retry: 2000\n\n"
+            last_send = monotonic()
+            while not await request.is_disconnected():
+                if authorized is not None and not await run_in_threadpool(authorized, request):
+                    return
+                events = await run_in_threadpool(load_events, cursor)
+                for cursor, payload in events:
+                    if payload is not None:
+                        yield f"id: {cursor}\nevent: change\ndata: {payload}\n\n"
+                        last_send = monotonic()
+                if monotonic() - last_send >= 15:
+                    yield ": heartbeat\n\n"
                     last_send = monotonic()
-            if monotonic() - last_send >= 15:
-                yield ": heartbeat\n\n"
-                last_send = monotonic()
-            await asyncio.sleep(1)
+                await asyncio.sleep(1)
+        finally:
+            remaining = _active_sse_streams.get(client_key, 1) - 1
+            if remaining <= 0:
+                _active_sse_streams.pop(client_key, None)
+            else:
+                _active_sse_streams[client_key] = remaining
 
     return StreamingResponse(
         stream(), media_type="text/event-stream",
