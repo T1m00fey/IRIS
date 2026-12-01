@@ -20,7 +20,7 @@ from app.core.contact_center.models import AssignmentRecord
 from app.core.contact_center.schemas import (
     Assignment, CallControlRequest, DepartmentProfile, EmployeeProfile, Identifier, VoiceCommand,
 )
-from app.core.crm import account_detail, customer_summary
+from app.core.crm import account_detail, account_detail_options, customer_summary
 from app.core.crm_models import Account, Customer
 from app.core.crm_schemas import AccountDetail, CustomerDetail
 from app.core.operations_models import CallRecord, TicketRecord
@@ -142,7 +142,10 @@ def customer_details(customer_id: str, db: Database, employee_id: Operator) -> C
     tickets = select(TicketRecord.account_number, TicketRecord.created_at).where(
         TicketRecord.customer_id == customer_id, contact_center.case_visibility(db, employee_id),
     )
-    contacts = db.execute(calls.union_all(tickets)).all()
+    history = calls.union_all(tickets).subquery()
+    contacts = db.execute(
+        select(history.c.account_number, func.max(history.c.started_at)).group_by(history.c.account_number)
+    ).all()
     if not contacts:
         raise HTTPException(status_code=404, detail="Клиент не найден")
     customer = db.get(Customer, customer_id)
@@ -151,7 +154,8 @@ def customer_details(customer_id: str, db: Database, employee_id: Operator) -> C
 
     numbers = {number for number, _ in contacts if number is not None}
     accounts = [account_detail(account) for account in db.scalars(
-        select(Account).where(Account.customer_id == customer.id, Account.number.in_(numbers)).order_by(Account.number)
+        select(Account).where(Account.customer_id == customer.id, Account.number.in_(numbers))
+        .order_by(Account.number).options(*account_detail_options())
     )]
     summary = customer_summary(customer, accounts[0] if accounts else None, len(accounts), max(at for _, at in contacts))
     return CustomerDetail(**summary.model_dump(), accounts=accounts)

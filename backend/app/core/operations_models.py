@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, ForeignKey, false
+from sqlalchemy import JSON, ForeignKey, Index, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -19,6 +19,7 @@ class EmployeeRecord(Base):
 
 class CallRecord(Base):
     __tablename__ = "calls"
+    __table_args__ = (Index("ix_calls_customer_started", "customer_id", "started_at"),)
 
     id: Mapped[str] = mapped_column(primary_key=True)
     customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"), index=True)
@@ -57,6 +58,7 @@ class CallMessageSource(Base):
 
 class TicketRecord(Base):
     __tablename__ = "tickets"
+    __table_args__ = (Index("ix_tickets_customer_created", "customer_id", "created_at"),)
 
     id: Mapped[str] = mapped_column(primary_key=True)
     call_id: Mapped[str | None] = mapped_column(ForeignKey("calls.id"), index=True)
