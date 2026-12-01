@@ -1,7 +1,7 @@
 import re
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, func, or_, select, union_all
+from sqlalchemy import and_, func, literal_column, or_, select, true, union_all
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.crm_models import Account, Address, Customer, Tariff
@@ -64,8 +64,7 @@ def account_detail(account: Account) -> AccountDetail:
                 started_at=incident.started_at.replace(tzinfo=UTC),
                 estimated_resolution_at=with_utc(incident.estimated_resolution_at),
             )
-            for incident in account.address.incidents
-            if incident.status in ("open", "investigating")
+            for incident in account.address.active_incidents
         ],
         payments=[
             PaymentDetail(
@@ -97,15 +96,35 @@ def customer_summary(
     )
 
 
-def contact_times(customer_id: str | None = None):
-    calls = select(CallRecord.customer_id, CallRecord.started_at.label("contact_at"))
-    tickets = select(TicketRecord.customer_id, TicketRecord.created_at.label("contact_at"))
-    if customer_id is not None:
-        calls = calls.where(CallRecord.customer_id == customer_id)
-        tickets = tickets.where(TicketRecord.customer_id == customer_id)
-    contacts = union_all(calls, tickets).subquery()
-    return select(contacts.c.customer_id, func.max(contacts.c.contact_at).label("last_contact_at")).group_by(
-        contacts.c.customer_id
+def last_contact_at():
+    last_call = (
+        select(CallRecord.started_at.label("contact_at")).where(CallRecord.customer_id == Customer.id)
+        .order_by(CallRecord.started_at.desc()).limit(1).correlate(Customer).subquery()
+    )
+    last_ticket = (
+        select(TicketRecord.created_at.label("contact_at")).where(TicketRecord.customer_id == Customer.id)
+        .order_by(TicketRecord.created_at.desc()).limit(1).correlate(Customer).subquery()
+    )
+    contacts = union_all(select(last_call.c.contact_at), select(last_ticket.c.contact_at)).subquery()
+    return select(func.max(contacts.c.contact_at)).scalar_subquery()
+
+
+def primary_account_number():
+    return (
+        select(Account.number).where(Account.customer_id == Customer.id)
+        .order_by(Account.number).limit(1).correlate(Customer).scalar_subquery()
+    )
+
+
+def account_count():
+    return select(func.count()).where(Account.customer_id == Customer.id).correlate(Customer).scalar_subquery()
+
+
+def account_detail_options():
+    return (
+        joinedload(Account.address).selectinload(Address.active_incidents),
+        joinedload(Account.tariff),
+        selectinload(Account.payments),
     )
 
 
@@ -133,69 +152,79 @@ def list_customers(
             matches.append(func.phone_digits(Customer.phone).contains(digits, autoescape=True))
         filters.append(or_(*matches))
 
-    account_stats = (
-        select(
-            Account.customer_id,
-            func.min(Account.number).label("primary_number"),
-            func.count().label("account_count"),
+    if sort == "last_contact_at":
+        sort_value = last_contact_at()
+    elif sort == "account_count":
+        sort_value = account_count()
+    else:
+        sort_value = {
+            "name": func.normalize_text(Customer.full_name),
+            "balance": Account.balance_kopecks,
+            "address": func.normalize_text(Address.label),
+            "tariff": func.normalize_text(Tariff.name),
+            "phone": func.phone_digits(Customer.phone),
+            "status": Customer.status,
+            "account_number": Account.number,
+        }[sort]
+
+    def ordering(value):
+        return (value.desc() if descending else value.asc()).nulls_last()
+
+    page = select(Customer.id, sort_value.label("sort_value")).where(*filters)
+    if sort in ("balance", "address", "tariff", "account_number"):
+        page = page.outerjoin(Account, Account.number == primary_account_number()).add_columns(
+            Account.number.label("primary_number")
         )
-        .group_by(Account.customer_id)
-        .subquery()
-    )
-    last_contacts = contact_times().subquery()
-    account_count = func.coalesce(account_stats.c.account_count, 0)
-    sort_columns = {
-        "name": func.normalize_text(Customer.full_name),
-        "balance": Account.balance_kopecks,
-        "last_contact_at": last_contacts.c.last_contact_at,
-        "account_count": account_count,
-        "address": func.normalize_text(Address.label),
-        "tariff": func.normalize_text(Tariff.name),
-        "phone": func.phone_digits(Customer.phone),
-        "status": Customer.status,
-        "account_number": Account.number,
-    }
-    order = sort_columns[sort].desc() if descending else sort_columns[sort].asc()
+        if sort == "address":
+            page = page.outerjoin(Address, Address.id == Account.address_id)
+        if sort == "tariff":
+            page = page.outerjoin(Tariff, Tariff.id == Account.tariff_id)
+    page = page.order_by(ordering(literal_column("sort_value")), Customer.id).limit(limit).offset(offset).subquery()
+
+    count = page.c.sort_value if sort == "account_count" else account_count()
+    contact = page.c.sort_value if sort == "last_contact_at" else last_contact_at()
+    primary_number = page.c.get("primary_number", None)
+    if primary_number is None:
+        primary_number = primary_account_number()
+    # A left join keeps the total available even when the requested page is empty.
+    totals = select(func.count().label("total")).select_from(Customer).where(*filters).subquery()
     rows = db.execute(
-        select(Customer, Account, Address, Tariff, account_count, last_contacts.c.last_contact_at)
-        .outerjoin(account_stats, account_stats.c.customer_id == Customer.id)
-        .outerjoin(Account, Account.number == account_stats.c.primary_number)
+        select(Customer, Account, Address, Tariff, count, contact, totals.c.total)
+        .select_from(totals)
+        .outerjoin(page, true())
+        .outerjoin(Customer, Customer.id == page.c.id)
+        .outerjoin(Account, Account.number == primary_number)
         .outerjoin(Address, Address.id == Account.address_id)
         .outerjoin(Tariff, Tariff.id == Account.tariff_id)
-        .outerjoin(last_contacts, last_contacts.c.customer_id == Customer.id)
-        .where(*filters)
-        .order_by(order.nulls_last(), Customer.id)
-        .limit(limit)
-        .offset(offset)
+        .order_by(ordering(page.c.sort_value), Customer.id)
     )
     items = []
-    for customer, account, address, tariff, count, last_contact in rows:
+    total = 0
+    for customer, account, address, tariff, count, last_contact, total in rows:
+        if customer is None:
+            continue
         primary = account_summary(account, address, tariff) if account else None
         items.append(customer_summary(customer, primary, count, last_contact))
     return CustomerList(
         items=items,
-        total=db.scalar(select(func.count()).select_from(Customer).where(*filters)),
+        total=total,
         limit=limit,
         offset=offset,
     )
 
 
 def get_customer(db: Session, customer_id: str) -> CustomerDetail | None:
-    customer = db.scalar(
-        select(Customer)
+    row = db.execute(
+        select(Customer, last_contact_at())
         .where(Customer.id == customer_id)
-        .options(
-            selectinload(Customer.accounts).joinedload(Account.address).selectinload(Address.incidents),
-            selectinload(Customer.accounts).joinedload(Account.tariff),
-            selectinload(Customer.accounts).selectinload(Account.payments),
-        )
-    )
-    if customer is None:
+        .options(selectinload(Customer.accounts).options(*account_detail_options()))
+    ).one_or_none()
+    if row is None:
         return None
 
-    last_contact = db.execute(contact_times(customer_id)).first()
+    customer, last_contact = row
     accounts = [account_detail(account) for account in customer.accounts]
     summary = customer_summary(
-        customer, accounts[0] if accounts else None, len(accounts), last_contact[1] if last_contact else None,
+        customer, accounts[0] if accounts else None, len(accounts), last_contact,
     )
     return CustomerDetail(**summary.model_dump(), accounts=accounts)
