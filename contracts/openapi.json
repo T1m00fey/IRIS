@@ -512,6 +512,9 @@
           "404": {
             "description": "Клиент не найден"
           },
+          "409": {
+            "description": "Идентификатор запроса уже использован для другой заметки"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1369,7 +1372,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TicketUpdate"
+                "$ref": "#/components/schemas/ManagerTicketUpdate"
               }
             }
           }
@@ -4767,28 +4770,6 @@
         }
       }
     },
-    "/health": {
-      "get": {
-        "tags": [
-          "system"
-        ],
-        "summary": "Health",
-        "operationId": "health_health_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "503": {
-            "description": "Core temporarily unavailable"
-          }
-        }
-      }
-    },
     "/health/live": {
       "get": {
         "tags": [
@@ -4815,6 +4796,28 @@
         ],
         "summary": "Health",
         "operationId": "health_health_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "503": {
+            "description": "Core temporarily unavailable"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Health",
+        "operationId": "health_health_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -6150,6 +6153,18 @@
             "maxLength": 4000,
             "minLength": 1,
             "title": "Text"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
           }
         },
         "additionalProperties": false,
@@ -7095,6 +7110,40 @@
           "assignment"
         ],
         "title": "ManagerQueueItem"
+      },
+      "ManagerTicketUpdate": {
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TicketStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "department": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Department"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_queued_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expected Queued At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_queued_at"
+        ],
+        "title": "ManagerTicketUpdate"
       },
       "MessageInput": {
         "properties": {
@@ -8256,32 +8305,6 @@
           "closed"
         ],
         "title": "TicketStatus"
-      },
-      "TicketUpdate": {
-        "properties": {
-          "status": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TicketStatus"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "department": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Department"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "title": "TicketUpdate"
       },
       "ValidationError": {
         "properties": {
