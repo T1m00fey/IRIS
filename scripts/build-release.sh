@@ -8,7 +8,7 @@ output=$(cd "$output" && pwd)
 
 context=$(mktemp -d)
 trap 'rm -rf -- "$context"' EXIT
-git archive HEAD .dockerignore backend/app voice/app deploy | tar -x -C "$context"
+git archive HEAD .dockerignore backend/app voice/app deploy contracts/examples/queued-call.json | tar -x -C "$context"
 mkdir -p "$context/frontend"
 cp -a frontend/dist "$context/frontend/dist"
 

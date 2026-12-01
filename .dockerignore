@@ -5,6 +5,9 @@
 !backend/
 !backend/app/
 !backend/app/**
+!contracts/
+!contracts/examples/
+!contracts/examples/queued-call.json
 !voice/
 !voice/app/
 !voice/app/**

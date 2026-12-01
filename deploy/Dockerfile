@@ -8,6 +8,7 @@ USER 10001:10001
 
 FROM python-runtime AS backend
 COPY backend/app ./app
+COPY contracts/examples/queued-call.json /contracts/examples/queued-call.json
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1"]
 
 FROM python-runtime AS voice
