@@ -3,7 +3,7 @@
   "info": {
     "title": "IRIS API",
     "description": "Единый API CRM и Contact Center Core. Кабинеты используют сессию IRIS и SSE. Сервисные вызовы Voice используют отдельный Bearer-токен.",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "paths": {
     "/api/v1/auth/login": {
@@ -3958,6 +3958,24 @@
               ],
               "title": "Field"
             }
+          },
+          {
+            "name": "x-iris-provider-grant",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Подписанное разрешение провайдера для чтения CRM",
+              "title": "X-Iris-Provider-Grant"
+            },
+            "description": "Подписанное разрешение провайдера для чтения CRM"
           },
           {
             "name": "x-iris-call-context",
@@ -8823,9 +8841,11 @@
         "properties": {
           "data_source": {
             "type": "string",
-            "const": "synthetic",
-            "title": "Data Source",
-            "default": "synthetic"
+            "enum": [
+              "crm",
+              "synthetic"
+            ],
+            "title": "Data Source"
           },
           "balance_kopecks": {
             "anyOf": [
@@ -8893,6 +8913,9 @@
           }
         },
         "type": "object",
+        "required": [
+          "data_source"
+        ],
         "title": "VoiceAccount"
       },
       "VoiceCommand": {

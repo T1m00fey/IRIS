@@ -3,13 +3,15 @@ import os
 import sqlite3
 import subprocess
 import sys
+from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from datetime import datetime, timezone
+from hmac import digest
 from pathlib import Path
 from socket import socket
 from tempfile import TemporaryDirectory
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from unittest import TestCase
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
@@ -25,6 +27,9 @@ OPERATOR = "test-operator-1"
 OTHER_OPERATOR = "test-operator-2"
 CONNECTION_OPERATOR = "test-operator-3"
 VOICE_TOKEN = "test-voice-worker"
+CRM_VOICE_TOKEN = "isolated-security-test-service-token"
+TEST_GRANT_KEY = bytes(range(32))
+CRM_FIELDS = ["balance_kopecks", "tariff_name", "latest_payment_status", "service_outage", "active_incidents"]
 DEPARTMENT = "technical_support"
 
 
@@ -60,6 +65,7 @@ class ContactCenterTest(TestCase):
                 OPERATOR: "operator_1", OTHER_OPERATOR: "operator_2", CONNECTION_OPERATOR: "operator_3",
             }),
             "IRIS_VOICE_TOKEN": VOICE_TOKEN,
+            "IRIS_VOICE_PROVIDER_GRANT_KEY": "",
             "IRIS_VOICE_ACCOUNT_MODE": "synthetic",
             "IRIS_VOICE_ACCOUNT_FIELDS": "balance_kopecks,tariff_name,latest_payment_status,service_outage,active_incidents",
             "IRIS_ASSIGNMENT_TIMEOUT_SECONDS": "15",
@@ -207,26 +213,105 @@ class ContactCenterTest(TestCase):
         denied = self.voice("GET", path + "/account?field=balance_kopecks", expected=403)
         self.assertEqual(denied["next_action"], "handoff_to_specialist")
 
-    def test_working_crm_search_requires_specialist_for_account_data(self):
-        _, path = self.start_call("specialist-required")
-        self.voice("POST", path + "/customer-search", payload={"account_number": "100042"})
+    def restart_with_default_crm_policy(self, *, grant_key=TEST_GRANT_KEY):
         self.stop_api()
         self.env["IRIS_DEMO"] = "0"
-        self.env["IRIS_VOICE_ACCOUNT_MODE"] = "specialist"
-        self.env["IRIS_VOICE_TOKEN"] = "isolated-security-test-service-token"
+        self.env.pop("IRIS_VOICE_ACCOUNT_MODE", None)
+        self.env.pop("IRIS_VOICE_ACCOUNT_FIELDS", None)
+        self.env["IRIS_VOICE_TOKEN"] = CRM_VOICE_TOKEN
+        self.env["IRIS_VOICE_PROVIDER_GRANT_KEY"] = grant_key.hex()
         self.start_api()
-        secret = self.env["IRIS_VOICE_TOKEN"]
-        self.voice("POST", "/calls", token=secret, payload={"provider_call_id": "specialist-required"})
-        denied = self.voice("GET", path + "/account", token=secret, expected=403)
+
+    def start_crm_call(self, provider_id, caller_phone=None):
+        call = self.voice("POST", "/calls", token=CRM_VOICE_TOKEN, payload={
+            "provider_call_id": provider_id, "caller_phone": caller_phone,
+        })
+        path = "/calls/" + call["id"]
+        connected = self.voice("POST", path + "/connected", token=CRM_VOICE_TOKEN)
+        return path, connected["customer_lookup"]
+
+    def crm_grant(self, path, **claims):
+        now = int(time())
+        payload = urlsafe_b64encode(json.dumps({
+            "call_id": path.rsplit("/", 1)[-1], "customer_id": "customer_100042", "account_number": "100042",
+            "fields": CRM_FIELDS, "iat": now, "exp": now + 120, **claims,
+        }).encode()).rstrip(b"=")
+        signature = digest(TEST_GRANT_KEY, b"iris:voice:crm-read:v1:" + payload, "sha256").hex()
+        return {"X-IRIS-Provider-Grant": f"{payload.decode()}.{signature}"}
+
+    def test_crm_returns_current_values_with_provider_grant_and_default_field_policy(self):
+        self.restart_with_default_crm_policy()
+        with closing(sqlite3.connect(self.database, timeout=5)) as db, db:
+            db.execute("UPDATE accounts SET balance_kopecks=1234567 WHERE number='100042'")
+            db.execute("UPDATE tariffs SET name='Тестовый тариф CRM' WHERE id='home_200'")
+            db.execute("UPDATE payments SET status='failed' WHERE account_number='100042'")
+            db.execute("UPDATE incidents SET estimated_resolution_at='2026-12-02 18:30:00' WHERE id='NET-102'")
+        path, lookup = self.start_crm_call("crm-entitled", caller_phone="+70000000042")
+        self.assertEqual(lookup, {"status": "matched"})
+        grant = self.crm_grant(path)
+        self.assertEqual(self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, headers=grant), {
+            "data_source": "crm", "balance_kopecks": 1234567, "tariff_name": "Тестовый тариф CRM",
+            "latest_payment_status": "failed", "service_outage": True,
+            "active_incidents": [{"title": "Повреждение линии связи", "status": "open",
+                                  "estimated_resolution_at": "2026-12-02T18:30:00Z"}],
+        })
+        self.assertEqual(self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, headers=self.crm_grant(
+            path, fields=["tariff_name"],
+        )), {"data_source": "crm", "tariff_name": "Тестовый тариф CRM"})
+        self.stop_api()
+        self.env["IRIS_VOICE_ACCOUNT_FIELDS"] = "balance_kopecks,tariff_name"
+        self.start_api()
+        self.assertEqual(self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, headers=grant), {
+            "data_source": "crm", "balance_kopecks": 1234567, "tariff_name": "Тестовый тариф CRM",
+        })
+        self.voice("GET", path + "/account?field=latest_payment_status", token=CRM_VOICE_TOKEN, headers=grant,
+                   expected=403)
+        self.voice("POST", path + "/finish", token=CRM_VOICE_TOKEN,
+                   payload={"status": "completed", "outcome": "unresolved"})
+        self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, headers=grant, expected=409)
+
+    def test_crm_search_alone_does_not_grant_account_access(self):
+        self.restart_with_default_crm_policy(grant_key=b"")
+        path, lookup = self.start_crm_call("crm-unverified", caller_phone="+70000000042")
+        self.assertEqual(lookup, {"status": "matched"})
+        denied = self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, expected=403)
         self.assertEqual(denied["next_action"], "handoff_to_specialist")
-        match = self.voice("POST", path + "/customer-search", token=secret, payload={
+        match = self.voice("POST", path + "/customer-search", token=CRM_VOICE_TOKEN, payload={
             "full_name": "Анна Петрова", "address": "Санкт-Петербург, ул. Модельная, д. 12", "account_number": "100042",
         })
         self.assertEqual(match, {"status": "matched"})
-        self.assertEqual(self.voice("GET", path + "/account", token=secret, expected=403), denied)
+        self.assertEqual(self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, expected=403), denied)
+        self.assertEqual(self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, headers=self.crm_grant(path),
+                                    expected=403), denied)
         with closing(sqlite3.connect(self.database)) as db:
             self.assertEqual(db.execute("SELECT customer_id, account_number FROM calls WHERE id=?", (path.split('/')[-1],))
                              .fetchone(), (None, None))
+
+    def test_crm_provider_grant_is_limited_to_current_call_customer_and_account(self):
+        self.restart_with_default_crm_policy()
+        path, lookup = self.start_crm_call("crm-ambiguous", caller_phone="+70000000046")
+        self.assertEqual(lookup, {"status": "needs_clarification"})
+        other_path, _ = self.start_crm_call("crm-other-call", caller_phone="+70000000046")
+        criteria = {"use_incoming_phone": True, "account_number": "100047"}
+        claims = {"customer_id": "customer_100046", "account_number": "100047"}
+        grant = self.crm_grant(path, **claims)
+        self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, headers=grant, expected=409)
+        for call_path in (path, other_path):
+            self.assertEqual(self.voice("POST", call_path + "/customer-search", token=CRM_VOICE_TOKEN,
+                                       payload=criteria), {"status": "matched"})
+        self.voice("GET", other_path + "/account", token=CRM_VOICE_TOKEN, headers=grant, expected=403)
+        value = grant["X-IRIS-Provider-Grant"]
+        invalid_signature = {"X-IRIS-Provider-Grant": value[:-1] + ("0" if value[-1] != "0" else "1")}
+        self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, headers=invalid_signature, expected=403)
+        for changed in ({"customer_id": "customer_100042"}, {"account_number": "100046"},
+                        {"iat": int(time()) - 120, "exp": int(time()) - 1}, {"exp": int(time()) + 600}):
+            self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, expected=403,
+                       headers=self.crm_grant(path, **(claims | changed)))
+        self.assertEqual(self.voice("GET", path + "/account?field=balance_kopecks", token=CRM_VOICE_TOKEN,
+                                    headers=grant), {"data_source": "crm", "balance_kopecks": 18000})
+        self.voice("POST", path + "/customer-search", token=CRM_VOICE_TOKEN,
+                   payload={"use_incoming_phone": True, "account_number": "100046"})
+        self.voice("GET", path + "/account", token=CRM_VOICE_TOKEN, headers=grant, expected=403)
 
     def test_previous_schema_keeps_existing_links_without_granting_voice_access(self):
         call, path = self.start_call("previous-identity-schema")

@@ -25,7 +25,7 @@ from app.core.contact_center import service
 from app.core.contact_center.initialize import add_default_departments, initialize, require_schema
 from app.core.crm_seed import seed_crm
 from app.core.operations_seed import seed_operations
-from app.core.voice_identity import synthetic_accounts
+from app.core.voice_identity import configure_accounts
 from app.database import DATABASE_PATH, SessionLocal
 from app.security import AccessLogFilter, SecurityMiddleware
 
@@ -50,7 +50,7 @@ async def run_dispatcher() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    with synthetic_accounts() if service.enabled() else nullcontext():
+    with configure_accounts() if service.enabled() else nullcontext():
         if service.enabled():
             service.timeout("IRIS_ASSIGNMENT_TIMEOUT_SECONDS", 15)
             service.timeout("IRIS_CONNECTION_TIMEOUT_SECONDS", 30)
@@ -81,7 +81,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="IRIS API",
-    version="0.4.0",
+    version="0.5.0",
     description=(
         "Единый API CRM и Contact Center Core. Кабинеты используют сессию IRIS и SSE. "
         "Сервисные вызовы Voice используют отдельный Bearer-токен."

@@ -14,6 +14,7 @@ from app.core import call_ingest, voice_identity
 from app.core.contact_center import service
 from app.core.contact_center.schemas import Assignment, Code, QueueEntry, QueueRequest, VoiceCommand
 from app.core.schemas import Call, CallMessage, CallOutcome, Handoff, Ticket, VerifiedFact
+from app.core.voice_grants import AccountField
 from app.security import WindowLimit
 from app.database import SessionLocal
 
@@ -180,9 +181,13 @@ def search_customer(call_id: CallContext, data: voice_identity.CustomerSearch) -
 @router.get("/calls/{call_id}/account", response_model=voice_identity.VoiceAccount, response_model_exclude_none=True, responses={
     403: {"description": "Требуется контекст текущего звонка или перевод к специалисту", "model": VoiceAccessDenied},
 })
-def get_account_details(call_id: CallContext, field: Annotated[voice_identity.AccountField | None, Query()] = None):
+def get_account_details(
+    call_id: CallContext,
+    field: Annotated[AccountField | None, Query()] = None,
+    x_iris_provider_grant: Annotated[str | None, Header(description="Подписанное разрешение провайдера для чтения CRM")] = None,
+):
     try:
-        return voice_identity.account_for_voice(call_id, field)
+        return voice_identity.account_for_voice(call_id, field, x_iris_provider_grant)
     except voice_identity.SpecialistRequired:
         return JSONResponse(VoiceAccessDenied(
             detail="Для доступа к данным счёта нужен специалист", next_action="handoff_to_specialist",

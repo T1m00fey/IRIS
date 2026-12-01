@@ -18,11 +18,11 @@ from app.core.crm_seed import seed_crm
 from app.core.operations import OperationConflict
 from app.core.operations_models import CallRecord
 from app.core.schemas import Call, CallStatus
+from app.core.voice_grants import AccountField, signing_key, verify_grant
 from app.database import Base, SessionLocal, configure_connection, normalize_text
 
 
 LookupStatus = Literal["not_found", "needs_clarification", "matched"]
-AccountField = Literal["balance_kopecks", "tariff_name", "latest_payment_status", "service_outage", "active_incidents"]
 SearchText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 synthetic_engine: Engine | None = None
 synthetic_lock = Lock()
@@ -60,7 +60,7 @@ class VoiceIncident(BaseModel):
 
 
 class VoiceAccount(BaseModel):
-    data_source: Literal["synthetic"] = "synthetic"
+    data_source: Literal["crm", "synthetic"]
     balance_kopecks: int | None = None
     tariff_name: str | None = None
     latest_payment_status: Literal["credited", "pending", "failed", "no_payments"] | None = None
@@ -73,18 +73,23 @@ class SpecialistRequired(Exception):
 
 
 def enabled_account_fields() -> set[str]:
-    fields = {value.strip() for value in os.getenv("IRIS_VOICE_ACCOUNT_FIELDS", "").split(",") if value.strip()}
-    if fields - set(get_args(AccountField)):
+    available = set(get_args(AccountField))
+    configured = os.getenv("IRIS_VOICE_ACCOUNT_FIELDS")
+    if configured is None:
+        return available
+    fields = {value.strip() for value in configured.split(",") if value.strip()}
+    if fields - available:
         raise RuntimeError("Недопустимое поле в IRIS_VOICE_ACCOUNT_FIELDS")
     return fields
 
 
 @contextmanager
-def synthetic_accounts():
+def configure_accounts():
     global synthetic_engine
     enabled_account_fields()
-    mode = os.getenv("IRIS_VOICE_ACCOUNT_MODE", "specialist")
-    if mode == "specialist":
+    signing_key()
+    mode = account_mode()
+    if mode in ("crm", "specialist"):
         yield
         return
     if mode != "synthetic" or not demo_enabled():
@@ -104,6 +109,10 @@ def synthetic_accounts():
         with synthetic_lock:
             synthetic_engine = None
             engine.dispose()
+
+
+def account_mode() -> str:
+    return os.getenv("IRIS_VOICE_ACCOUNT_MODE", "crm")
 
 
 def call_context_token(call_id: str, voice_token: str) -> str:
@@ -145,16 +154,16 @@ def matching_accounts(db: Session, record: CallRecord, criteria: CustomerSearch)
 
 
 def update_lookup(db: Session, record: CallRecord, criteria: CustomerSearch) -> CustomerMatch:
-    if synthetic_engine is not None:
+    synthetic = synthetic_engine is not None
+    if synthetic:
         with synthetic_lock, Session(synthetic_engine) as fixtures:
             matches = matching_accounts(fixtures, record, criteria)
-        candidate = matches[0].number if len(matches) == 1 else None
     else:
         matches = matching_accounts(db, record, criteria)
-        candidate = None
+    customer_id, account_number = matches[0] if len(matches) == 1 else (None, None)
     status = "needs_clarification" if len(matches) > 1 else "matched" if matches else "not_found"
     record.voice_lookup = {
-        "status": status, "synthetic": synthetic_engine is not None, "synthetic_account_number": candidate,
+        "status": status, "synthetic": synthetic, "customer_id": customer_id, "account_number": account_number,
     }
     return CustomerMatch(status=status)
 
@@ -166,7 +175,7 @@ def connect_and_search(call_id: str) -> tuple[Call, CustomerMatch | None]:
         result = None
         if record.status == CallStatus.ACTIVE:
             previous = record.voice_lookup
-            if previous and previous.get("synthetic") == (synthetic_engine is not None):
+            if previous and "account_number" in previous and previous.get("synthetic") == (synthetic_engine is not None):
                 result = CustomerMatch.model_validate(previous)
             else:
                 result = update_lookup(db, record, CustomerSearch())
@@ -181,7 +190,7 @@ def search(call_id: str, criteria: CustomerSearch) -> CustomerMatch:
         return update_lookup(db, record, criteria)
 
 
-def account_for_voice(call_id: str, field: AccountField | None = None) -> VoiceAccount:
+def account_for_voice(call_id: str, field: AccountField | None = None, provider_grant: str | None = None) -> VoiceAccount:
     fields = enabled_account_fields()
     if field is not None:
         fields.intersection_update({field})
@@ -190,33 +199,49 @@ def account_for_voice(call_id: str, field: AccountField | None = None) -> VoiceA
         record = call_ingest.require_call(db, call_id)
         if record.status != CallStatus.ACTIVE:
             raise OperationConflict("Данные доступны только во время активного звонка")
-        if not fields or synthetic_engine is None:
+        if not fields or account_mode() == "specialist":
             raise SpecialistRequired
-        candidate = (record.voice_lookup or {}).get("synthetic_account_number")
-        if candidate is None:
+        lookup = record.voice_lookup or {}
+        synthetic = synthetic_engine is not None
+        customer_id, account_number = lookup.get("customer_id"), lookup.get("account_number")
+        if (lookup.get("status") != "matched" or lookup.get("synthetic") != synthetic
+                or not customer_id or not account_number):
             raise OperationConflict("Уточните данные для поиска счёта")
-        with synthetic_lock, Session(synthetic_engine) as fixtures:
-            account = fixtures.get(Account, candidate)
-            if account is None:
-                raise SpecialistRequired
-            values = {}
-            if "balance_kopecks" in fields:
-                values["balance_kopecks"] = account.balance_kopecks
-            if "tariff_name" in fields:
-                values["tariff_name"] = account.tariff.name
-            if "latest_payment_status" in fields:
-                values["latest_payment_status"] = fixtures.scalar(select(Payment.status).where(
-                    Payment.account_number == account.number,
-                ).order_by(Payment.paid_at.desc(), Payment.id.desc()).limit(1)) or "no_payments"
-            if fields.intersection({"service_outage", "active_incidents"}):
-                incidents = fixtures.scalars(select(Incident).where(
-                    Incident.address_id == account.address_id, Incident.status.in_(("open", "investigating")),
-                ).order_by(Incident.started_at.desc(), Incident.id).limit(5)).all()
-                if "service_outage" in fields:
-                    values["service_outage"] = bool(incidents)
-                if "active_incidents" in fields:
-                    values["active_incidents"] = [VoiceIncident(
-                        title=incident.title, status=incident.status,
-                        estimated_resolution_at=with_utc(incident.estimated_resolution_at),
-                    ) for incident in incidents]
-            return VoiceAccount(**values)
+        if synthetic:
+            with synthetic_lock, Session(synthetic_engine) as fixtures:
+                return read_account(fixtures, customer_id, account_number, fields, "synthetic")
+        fields.intersection_update(verify_grant(
+            provider_grant, call_id=call_id, customer_id=customer_id, account_number=account_number,
+        ))
+        if not fields:
+            raise SpecialistRequired
+        return read_account(db, customer_id, account_number, fields, "crm")
+
+
+def read_account(
+    db: Session, customer_id: str, account_number: str, fields: set[str], data_source: Literal["crm", "synthetic"],
+) -> VoiceAccount:
+    account = db.get(Account, account_number)
+    if account is None or account.customer_id != customer_id:
+        raise SpecialistRequired
+    values = {}
+    if "balance_kopecks" in fields:
+        values["balance_kopecks"] = account.balance_kopecks
+    if "tariff_name" in fields:
+        values["tariff_name"] = account.tariff.name
+    if "latest_payment_status" in fields:
+        values["latest_payment_status"] = db.scalar(select(Payment.status).where(
+            Payment.account_number == account.number,
+        ).order_by(Payment.paid_at.desc(), Payment.id.desc()).limit(1)) or "no_payments"
+    if fields.intersection({"service_outage", "active_incidents"}):
+        incidents = db.scalars(select(Incident).where(
+            Incident.address_id == account.address_id, Incident.status.in_(("open", "investigating")),
+        ).order_by(Incident.started_at.desc(), Incident.id).limit(5)).all()
+        if "service_outage" in fields:
+            values["service_outage"] = bool(incidents)
+        if "active_incidents" in fields:
+            values["active_incidents"] = [VoiceIncident(
+                title=incident.title, status=incident.status,
+                estimated_resolution_at=with_utc(incident.estimated_resolution_at),
+            ) for incident in incidents]
+    return VoiceAccount(data_source=data_source, **values)
