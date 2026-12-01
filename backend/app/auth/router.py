@@ -1,6 +1,8 @@
 from datetime import timedelta
 import os
 from secrets import token_urlsafe
+from threading import Lock
+from time import monotonic
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -17,8 +19,58 @@ from app.auth.models import PreferencesRecord, SessionRecord, UserRecord
 
 
 SESSION_LIFETIME = timedelta(hours=12)
+LOGIN_MAX_ATTEMPTS = 5
+LOGIN_LOCK_SECONDS = 300
+_login_lock = Lock()
+_login_failures: dict[tuple[str, str], tuple[int, float]] = {}
+
 router = APIRouter(prefix="/api/v1/auth", tags=["Авторизация"])
 User = Annotated[CurrentUser, Depends(require_user)]
+
+
+def reset_login_rate_limits() -> None:
+    """Clear recorded login failures (used by tests)."""
+    with _login_lock:
+        _login_failures.clear()
+
+
+def _login_key(request: Request, username: str) -> tuple[str, str]:
+    host = request.client.host if request.client else "unknown"
+    return (host, username.casefold())
+
+
+def _check_login_rate_limit(key: tuple[str, str]) -> None:
+    now = monotonic()
+    with _login_lock:
+        entry = _login_failures.get(key)
+        if entry is None:
+            return
+        attempts, locked_until = entry
+        if locked_until > now:
+            retry_after = max(1, int(locked_until - now))
+            raise HTTPException(
+                status_code=429,
+                detail="Слишком много неудачных попыток входа. Повторите позже.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        if locked_until > 0:
+            _login_failures.pop(key, None)
+
+
+def _record_login_failure(key: tuple[str, str]) -> None:
+    now = monotonic()
+    with _login_lock:
+        attempts, locked_until = _login_failures.get(key, (0, 0.0))
+        if locked_until > 0 and locked_until <= now:
+            attempts = 0
+        attempts += 1
+        next_lock = now + LOGIN_LOCK_SECONDS if attempts >= LOGIN_MAX_ATTEMPTS else 0.0
+        _login_failures[key] = (attempts, next_lock)
+
+
+def _clear_login_failures(key: tuple[str, str]) -> None:
+    with _login_lock:
+        _login_failures.pop(key, None)
 
 
 class LoginInput(BaseModel):
@@ -41,13 +93,21 @@ def secure_cookie(request: Request) -> bool:
     return request.url.scheme == "https" or os.getenv("IRIS_SECURE_COOKIE") == "1"
 
 
-@router.post("/login", responses={401: {"description": "Неверные учётные данные"}})
+@router.post("/login", responses={
+    401: {"description": "Неверные учётные данные"},
+    429: {"description": "Превышен лимит попыток входа"},
+})
 def login(data: LoginInput, request: Request, response: Response, db: Database, token: SessionToken) -> CurrentUser:
     reject_cross_site_write(request)
+    key = _login_key(request, data.username)
+    _check_login_rate_limit(key)
+
     user = db.scalar(select(UserRecord).where(UserRecord.username == data.username.casefold()))
     valid = verify_password(data.password, user.password_hash if user is not None else DUMMY_HASH)
     if not valid or user is None or (user.demo_only and not demo_enabled()):
+        _record_login_failure(key)
         raise HTTPException(status_code=401, detail="Неверный логин или пароль")
+    _clear_login_failures(key)
 
     principal = CurrentUser.model_validate(user)
     now = utc_now()

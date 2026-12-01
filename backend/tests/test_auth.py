@@ -9,7 +9,10 @@ from sqlalchemy.orm import Session
 from app.auth import COOKIE_NAME, find_session_user, require_manager, require_operator, token_hash, utc_now
 from app.auth.credentials import seed_auth
 from app.auth.models import SessionRecord
-from app.auth.router import LoginInput, Preferences, get_preferences, login, logout, update_preferences
+from app.auth.router import (
+    LOGIN_MAX_ATTEMPTS, LoginInput, Preferences, get_preferences, login, logout,
+    reset_login_rate_limits, update_preferences,
+)
 from app.core.crm_models import Customer
 from app.core.operations_models import EmployeeRecord
 
@@ -20,6 +23,7 @@ def request(method: str = "POST", headers: list[tuple[bytes, bytes]] | None = No
 
 class AuthTest(TestCase):
     def setUp(self):
+        reset_login_rate_limits()
         engine = create_engine("sqlite+pysqlite:///:memory:")
         self.addCleanup(engine.dispose)
         Customer.metadata.create_all(engine)
@@ -83,3 +87,18 @@ class AuthTest(TestCase):
         self.assertTrue(updated.sidebar_collapsed)
         self.assertEqual(updated.density, "compact")
         self.assertEqual(get_preferences(manager, Response(), self.db), Preferences())
+
+    def test_login_rate_limiting(self):
+        for _ in range(LOGIN_MAX_ATTEMPTS):
+            with self.assertRaises(HTTPException) as bad:
+                login(LoginInput(username="manager", password="wrong-password"), request(), Response(), self.db, None)
+            self.assertEqual(bad.exception.status_code, 401)
+
+        with self.assertRaises(HTTPException) as locked:
+            login(LoginInput(username="manager", password="iris-manager"), request(), Response(), self.db, None)
+        self.assertEqual(locked.exception.status_code, 429)
+        self.assertIn("Retry-After", locked.exception.headers or {})
+
+        # Other usernames are still allowed from the same client
+        operator, _ = self.sign_in("operator")
+        self.assertEqual(operator.username, "operator")
