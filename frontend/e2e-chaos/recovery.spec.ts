@@ -75,6 +75,13 @@ test('a temporary session refresh failure keeps the operator workspace mounted',
   // Run the query notification and React update after the failed background request.
   await page.clock.runFor(500)
   await expect(banner, 'The authenticated workspace should remain visible when session refresh returns 503').toBeVisible()
+  await page.unroute('**/api/v1/auth/me')
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ status: 401 }))
+  const revoked = page.waitForResponse(reply => reply.url().endsWith('/api/v1/auth/me') && reply.status() === 401)
+  await page.clock.fastForward(61_000)
+  await (await revoked).finished()
+  await page.clock.runFor(500)
+  await expect(page).toHaveURL(new URL('/login', page.url()).href)
 })
 
 test('retry after a committed CRM note loses its response without duplicating the note', async ({ page, context }) => {

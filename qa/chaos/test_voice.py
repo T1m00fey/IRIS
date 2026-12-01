@@ -14,6 +14,7 @@ from stand import API, ROOT, TOKEN, local_core, reserve_port
 
 sys.path.insert(0, str(ROOT / "voice" / "app"))
 from core_client import CoreClient
+from call_outbox import CallOutbox
 
 # Avoid loading the worktree's optional .env when importing the Voice worker.
 with patch.dict(sys.modules, {"config": SimpleNamespace(settings=SimpleNamespace(yc_model="qa", yc_folder_id="qa"))}):
@@ -79,26 +80,42 @@ class VoiceFaults(unittest.IsolatedAsyncioTestCase):
 
     async def test_voice_transcript_recovers_after_retry_window(self):
         attempts = 0
+        online = False
 
         async def inject(request, forward):
             nonlocal attempts
-            if request.path.endswith("/messages") and attempts < 3:
+            if request.path.endswith("/messages") and not online:
                 attempts += 1
                 return web.Response(status=503)
             return await forward()
 
         async with ClientSession() as session, fault_proxy(self.core, session, inject) as client:
-            call = await client.post("register", client.calls_url, {"provider_call_id": "asterisk:qa-transcript-gap"})
+            provider_id = "asterisk:qa-transcript-gap"
+            outbox_path = self.core.directory / "voice-outbox"
+            outbox = CallOutbox(outbox_path, client)
+            journal = outbox.begin(provider_id, None)
+            call = await client.post("start", client.calls_url, {"provider_call_id": provider_id})
             call_id = call["id"]
             await client.post("connect", client.call_url(call_id) + "/connected")
+            journal.write("1-connected", None)
             worker = Call(SimpleNamespace(backend=None, core=client), "qa-transcript-gap", None)
             worker.core_active = asyncio.get_running_loop().create_future()
             worker.core_active.set_result(call_id)
             for event_id, message in (("before", "Synthetic first message"), ("after", "Synthetic second message")):
-                worker.transcript_queue.put_nowait((event_id, "customer", message, datetime.now(UTC).isoformat()))
+                spoken_at = datetime.now(UTC).isoformat()
+                entry = journal.message({
+                    "event_id": event_id, "speaker": "customer", "text": message, "created_at": spoken_at,
+                })
+                worker.transcript_queue.put_nowait((entry, event_id, "customer", message, spoken_at))
             worker.transcript_queue.put_nowait(None)
             await asyncio.wait_for(worker.persist_transcript(), 10)
-        self.assertEqual(attempts, 3)
+            self.assertEqual(attempts, 6)
+            self.assertEqual(len(list(journal.directory.glob("*-message.json"))), 2)
+            online = True
+            restarted = CallOutbox(outbox_path, client)
+            self.assertIn(call_id, restarted.pending)
+            await asyncio.wait_for(restarted.replay(call_id), 10)
+            self.assertFalse(restarted.pending)
         status, messages, _ = self.core.request("GET", API + f"/calls/{call_id}/messages", headers=self.manager)
         self.assertEqual(status, 200)
         self.assertEqual([row["text"] for row in messages], ["Synthetic first message", "Synthetic second message"],

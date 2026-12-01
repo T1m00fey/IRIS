@@ -80,7 +80,8 @@ class CoreChaos(unittest.TestCase):
         other_session = self.core.login("manager")
         started = monotonic()
         replies = burst(len(tickets), lambda index: self.request(
-            "PATCH", API + "/tickets/" + tickets[index]["id"], {"status": "in_progress"},
+            "PATCH", API + "/tickets/" + tickets[index]["id"],
+            {"status": "in_progress", "expected_queued_at": tickets[index]["queued_at"]},
             headers=(self.manager, other_session)[index % 2],
         ))
         print(f"\n{len(tickets)} simultaneous ticket writes in {monotonic() - started:.3f} s", flush=True)
@@ -112,9 +113,10 @@ class CoreChaos(unittest.TestCase):
         with closing(sqlite3.connect(self.core.database)) as db:
             db.execute("BEGIN IMMEDIATE")
             self.request("GET", "/health")
-            status, _, _ = self.core.request("POST", VOICE + path + "/messages", payload=message,
-                                             headers={"Authorization": "Bearer " + TOKEN})
-            self.assertIn(status, (500, 503))
+            status, _, headers = self.core.request("POST", VOICE + path + "/messages", payload=message,
+                                                   headers={"Authorization": "Bearer " + TOKEN})
+            self.assertEqual(status, 503)
+            self.assertTrue(headers.get("Retry-After"))
             db.rollback()
         self.assertEqual(self.request("GET", API + path + "/messages", headers=self.manager), [])
         saved = self.voice(path + "/messages", message)
@@ -150,12 +152,14 @@ class CoreChaos(unittest.TestCase):
         for event_id, speaker, message, timestamp in (
             ("answer", "assistant", "Synthetic answer", "2026-12-01T12:00:02Z"),
             ("question", "customer", "Synthetic question", "2026-12-01T12:00:01Z"),
+            ("clarification", "customer", "Synthetic clarification", "2026-12-01T12:00:01Z"),
         ):
             self.voice(path + "/messages", {
                 "event_id": event_id, "speaker": speaker, "text": message, "created_at": timestamp,
             })
         messages = self.request("GET", API + path + "/messages", headers=self.manager)
-        self.assertEqual([row["text"] for row in messages], ["Synthetic question", "Synthetic answer"])
+        self.assertEqual([row["text"] for row in messages],
+                         ["Synthetic question", "Synthetic clarification", "Synthetic answer"])
 
     def test_restart_recovers_persisted_command_and_sse_backlog(self):
         call_id, path = self.new_call()
@@ -203,8 +207,11 @@ class CoreChaos(unittest.TestCase):
         other = self.core.login("manager")
         self.assertEqual(self.request("GET", path, headers=other)["department"], ticket["department"])
         department = "billing" if ticket["department"] != "billing" else "technical_support"
-        self.request("PATCH", path, {"department": department}, headers=self.manager)
-        status, stale, _ = self.core.request("PATCH", path, payload={"status": "in_progress"}, headers=other)
+        payload = {"expected_queued_at": ticket["queued_at"]}
+        self.request("PATCH", path, {**payload, "department": department}, headers=self.manager)
+        status, stale, _ = self.core.request("PATCH", path, payload={**payload, "status": "in_progress"}, headers=other)
         current = self.request("GET", path, headers=self.manager)
         self.assertEqual((status, current["status"]), (409, "queued"),
                          f"Stale form advanced a transferred ticket: {stale!r}")
+        self.assertEqual(current["department"], department)
+        self.request("PATCH", path, {"status": "in_progress", "expected_queued_at": current["queued_at"]}, headers=other)
