@@ -297,7 +297,7 @@ def create_backend(path, catalog_path=None, coverage_path=None):
             sessions.pop(call_id, None)
             return {'status': 'ended'}
         if action in ('get_tariffs', 'recommend_tariff', 'check_connection_availability'):
-            result = catalog.query(action, body)
+            result = await asyncio.to_thread(catalog.query, action, body)
             if action == 'check_connection_availability':
                 coverage = {
                     'available': 'Подключение по указанному адресу доступно.',

@@ -73,6 +73,7 @@ class Settings:
     yc_folder_id: str = os.getenv("YC_FOLDER_ID", "")
     yc_prompt_id: str = os.getenv("YC_PROMPT_ID", "")
     yc_model: str = os.getenv("YC_MODEL", "speech-realtime-max-tts-live/latest")
+    yc_connection_limit: int = int(os.getenv("IRIS_YANDEX_CONNECTION_LIMIT") or "100")
 
 
 settings = Settings()

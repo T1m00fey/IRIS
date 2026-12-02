@@ -9,10 +9,12 @@ from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core import call_ingest, operations
+from app.core.contact_center import service
 from app.core.contact_center.initialize import add_default_departments
-from app.core.contact_center.models import VoiceReceipt
+from app.core.contact_center.models import AssignmentRecord, QueueRecord, VoiceReceipt
+from app.core.contact_center.schemas import QueueRequest
 from app.core.crm_seed import seed_crm
-from app.core.operations_models import CallRecord, OperationEvent, TicketRecord
+from app.core.operations_models import CallRecord, EmployeeRecord, OperationEvent, TicketRecord
 from app.core.operations_seed import seed_operations
 from app.core.schemas import CallOutcome, CallPhase, CallStatus, Department, TicketStatus, TicketUpdate
 from app.database import Base, configure_connection
@@ -45,6 +47,46 @@ class OperationsTest(TestCase):
         self.assertEqual(dashboard.active_calls, 0)
         self.assertEqual(dashboard.completed_calls, dashboard.total_calls)
         self.assertGreater(dashboard.average_duration_seconds, 0)
+
+    def test_waiting_burst_does_not_issue_one_assignment_query_per_call(self):
+        now = operations.utc_now()
+        department = Department.TECHNICAL_SUPPORT.value
+        for index in range(41):
+            call_id = f"burst_{index:02}"
+            self.db.add(CallRecord(id=call_id, status=CallStatus.ACTIVE, outcome=CallOutcome.UNKNOWN, started_at=now))
+        self.db.flush()
+        for index in range(40):
+            self.db.add(QueueRecord(
+                call_id=f"burst_{index:02}", department=department, required_skills=[],
+                queued_at=now, priority="high" if index == 10 else "normal", state="waiting",
+            ))
+        self.db.flush()
+        self.db.add(AssignmentRecord(
+            id="declined", call_id="burst_10", employee_id="operator_1", state="declined", offered_at=now,
+        ))
+        self.db.get(EmployeeRecord, "operator_3").status = "offline"
+        self.db.commit()
+
+        selects = []
+
+        def capture_query(_conn, _cursor, statement, _parameters, _context, _executemany):
+            if statement.lstrip().startswith("SELECT"):
+                selects.append(statement)
+
+        event.listen(self.engine, "before_cursor_execute", capture_query)
+        self.addCleanup(event.remove, self.engine, "before_cursor_execute", capture_query)
+        request = QueueRequest(event_id="burst-handoff", department=department)
+        with patch.object(service, "demo_operator_id", return_value=None):
+            queue = service.request_operator(self.db, "burst_40", request)
+        self.assertEqual((queue.state, queue.position), ("waiting", 40))
+        self.assertEqual(sum("cc_assignments" in query for query in selects), 3)
+        self.assertEqual(service.assignment_for_call(self.db, "burst_00").employee_id, "operator_1")
+        self.assertIsNone(service.assignment_for_call(self.db, "burst_10"))
+
+        selects.clear()
+        with patch.object(service, "demo_operator_id", return_value=None):
+            service.dispatch(self.db, now)
+        self.assertFalse(any("ORDER BY" in query and "cc_live_queue" in query for query in selects))
 
     def test_ticket_transitions_and_seed_retry(self):
         ticket_id = "T-1042"

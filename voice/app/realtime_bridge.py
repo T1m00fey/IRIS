@@ -25,6 +25,7 @@ from aiohttp import (
     ClientError,
     ClientSession,
     ClientTimeout,
+    TCPConnector,
     UnixConnector,
     WSMsgType,
     web,
@@ -48,6 +49,7 @@ REALTIME_URL = (
 )
 
 MAX_PLAYBACK_BYTES = AST_RATE * 30
+YANDEX_CONNECT_TIMEOUT = 10
 YANDEX_RECONNECT_ATTEMPTS = 2
 YANDEX_CONNECTION_ERRORS = (ClientConnectionError, ConnectionError, TimeoutError)
 TRANSFER_MESSAGES = {
@@ -323,11 +325,12 @@ class Call:
             raise
 
     async def connect_yandex(self):
-        self.ws = await self.ari.http.ws_connect(
-            REALTIME_URL,
-            headers={"Authorization": f"Api-Key {settings.yc_api_key}"},
-            heartbeat=20,
-        )
+        async with asyncio.timeout(YANDEX_CONNECT_TIMEOUT):
+            self.ws = await self.ari.yandex_http.ws_connect(
+                REALTIME_URL,
+                headers={"Authorization": f"Api-Key {settings.yc_api_key}"},
+                heartbeat=20,
+            )
 
     async def setup_session(self, caller_context, *, recovering=False):
         greeting_question = self.context.greeting_question(caller_context)
@@ -1429,9 +1432,10 @@ class Call:
 
 class Ari:
 
-    def __init__(self, http, backend, core=None):
+    def __init__(self, http, backend, core=None, *, yandex_http=None):
 
         self.http = http
+        self.yandex_http = yandex_http if yandex_http is not None else http
         self.backend = backend
         self.core = core
 
@@ -1699,8 +1703,11 @@ async def main():
 
 
 async def run_bridge(socket_path):
+    if settings.yc_connection_limit < 1:
+        raise ValueError("IRIS_YANDEX_CONNECTION_LIMIT must be positive")
     async with (
         ClientSession(timeout=ClientTimeout(total=60)) as http,
+        ClientSession(connector=TCPConnector(limit=settings.yc_connection_limit)) as yandex_http,
         ClientSession(connector=UnixConnector(path=socket_path), timeout=ClientTimeout(total=2)) as backend,
     ):
         core = None
@@ -1708,7 +1715,7 @@ async def run_bridge(socket_path):
             core = CoreClient(http, settings.core_url, settings.voice_token)
         elif settings.core_url or settings.voice_token:
             log.warning("IRIS CORE: set both IRIS_CORE_URL and IRIS_VOICE_TOKEN")
-        ari = Ari(http, backend, core)
+        ari = Ari(http, backend, core, yandex_http=yandex_http)
 
         log.info("IRIS REALTIME BRIDGE STARTING")
         log.info("MODEL: %s", MODEL)
