@@ -10,9 +10,11 @@ from app.auth import COOKIE_NAME, find_session_user, require_manager, require_op
 from app.auth.credentials import seed_auth
 from app.auth.models import SessionRecord
 from app.auth.router import (
-    LOGIN_MAX_ATTEMPTS, LoginInput, Preferences, get_preferences, login, logout,
-    reset_login_rate_limits, update_preferences,
+    LOGIN_MAX_ATTEMPTS, LoginInput, Preferences, TwoFactorCodeInput,
+    disable_2fa, enable_2fa, get_preferences, login, logout,
+    reset_login_rate_limits, setup_2fa, update_preferences,
 )
+from app.auth.totp import totp_code
 from app.core.crm_models import Customer
 from app.core.operations_models import EmployeeRecord
 
@@ -102,3 +104,38 @@ class AuthTest(TestCase):
         # Other usernames are still allowed from the same client
         operator, _ = self.sign_in("operator")
         self.assertEqual(operator.username, "operator")
+
+    def test_persistent_account_lockout_survives_rate_limit_reset(self):
+        for _ in range(LOGIN_MAX_ATTEMPTS):
+            with self.assertRaises(HTTPException) as bad:
+                login(LoginInput(username="manager", password="wrong"), request(), Response(), self.db, None)
+            self.assertEqual(bad.exception.status_code, 401)
+
+        reset_login_rate_limits()
+        with self.assertRaises(HTTPException) as locked:
+            login(LoginInput(username="manager", password="iris-manager"), request(), Response(), self.db, None)
+        self.assertEqual(locked.exception.status_code, 429)
+
+    def test_manager_2fa_setup_enable_login_and_disable(self):
+        manager, _ = self.sign_in("manager")
+        setup = setup_2fa(manager, self.db, request())
+        self.assertIn("otpauth://totp/IRIS%3Amanager", setup.otpauth_uri)
+
+        with self.assertRaises(HTTPException) as bad_enable:
+            enable_2fa(TwoFactorCodeInput(code="000000"), manager, self.db, request())
+        self.assertEqual(bad_enable.exception.status_code, 400)
+
+        code = totp_code(setup.secret)
+        self.assertTrue(enable_2fa(TwoFactorCodeInput(code=code), manager, self.db, request()).enabled)
+
+        with self.assertRaises(HTTPException) as missing_2fa:
+            login(LoginInput(username="manager", password="iris-manager"), request(), Response(), self.db, None)
+        self.assertEqual(missing_2fa.exception.status_code, 401)
+        self.assertEqual((missing_2fa.exception.headers or {}).get("X-2FA-Required"), "true")
+
+        logged_in = login(
+            LoginInput(username="manager", password="iris-manager", totp_code=totp_code(setup.secret)),
+            request(), Response(), self.db, None,
+        )
+        self.assertEqual(logged_in.username, "manager")
+        self.assertFalse(disable_2fa(TwoFactorCodeInput(code=totp_code(setup.secret)), manager, self.db, request()).enabled)

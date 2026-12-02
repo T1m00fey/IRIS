@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.exc import OperationalError
 
 from app.api.analytics import router as analytics_router
+from app.api.audit import router as audit_router
 from app.api.contact_center import router as contact_center_router
 from app.api.contact_center_voice import router as voice_router
 from app.api.customers import router as customers_router
@@ -147,6 +148,7 @@ manager_access = {
     },
 }
 app.include_router(auth_router)
+app.include_router(audit_router)
 app.include_router(analytics_router, **manager_access)
 app.include_router(customers_router, **manager_access)
 app.include_router(manager_router, **manager_access)

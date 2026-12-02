@@ -10,8 +10,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.auth import session_is_active
+from app.auth import CurrentUser, require_user, session_is_active
 from app.core import operations as core
+from app.core.audit import record_audit
 from app.core.contact_center import service
 from app.core.contact_center.models import WorkforceRecord
 from app.core.contact_center.schemas import SpecializationsUpdate
@@ -45,18 +46,32 @@ def list_calls(
 
 
 @router.get("/calls/{call_id}", response_model=CallDetail, responses={404: {"description": "Звонок не найден"}})
-def get_call(call_id: str, db: Database) -> CallDetail:
+def get_call(
+    call_id: str,
+    db: Database,
+    request: Request,
+    viewer: Annotated[CurrentUser, Depends(require_user)],
+) -> CallDetail:
     try:
-        return core.get_call(db, call_id)
+        detail = core.get_call(db, call_id)
     except core.RecordNotFound as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    record_audit(db, "call.transcript.view", "call", call_id, user=viewer, request=request)
+    return detail
 
 
 @router.get("/calls/{call_id}/messages", response_model=list[CallMessage])
-def call_messages(call_id: str, db: Database) -> list[CallMessage]:
+def call_messages(
+    call_id: str,
+    db: Database,
+    request: Request,
+    viewer: Annotated[CurrentUser, Depends(require_user)],
+) -> list[CallMessage]:
     if db.get(CallRecord, call_id) is None:
         raise HTTPException(status_code=404, detail="Звонок не найден")
-    return core.call_messages(db, call_id)
+    messages = core.call_messages(db, call_id)
+    record_audit(db, "call.transcript.view", "call", call_id, user=viewer, request=request)
+    return messages
 
 
 @router.post(

@@ -1,12 +1,13 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth import CurrentUser, require_manager, utc_now
+from app.auth import CurrentUser, require_manager, require_user, utc_now
+from app.core.audit import record_audit
 from app.core.crm import get_customer, list_customers, with_utc
 from app.core.crm_models import Customer, CustomerNoteRecord
 from app.core.crm_schemas import CustomerDetail, CustomerList, CustomerSort, CustomerStatus
@@ -55,10 +56,16 @@ def customers(
 
 
 @router.get("/{customer_id}", responses={404: {"description": "Клиент не найден"}})
-def customer(customer_id: str, db: Database) -> CustomerDetail:
+def customer(
+    customer_id: str,
+    db: Database,
+    request: Request,
+    viewer: Annotated[CurrentUser, Depends(require_user)],
+) -> CustomerDetail:
     result = get_customer(db, customer_id)
     if result is None:
         raise HTTPException(status_code=404, detail="Клиент не найден")
+    record_audit(db, "customer.view", "customer", customer_id, user=viewer, request=request)
     return result
 
 

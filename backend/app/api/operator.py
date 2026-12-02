@@ -15,6 +15,7 @@ from app.api.operations import stream_events
 from app.api.operator_audio import browser_audio_available
 from app.auth import CurrentUser, require_operator, session_is_active
 from app.core import operations
+from app.core.audit import record_audit
 from app.core.contact_center import service
 from app.core.contact_center.models import AssignmentRecord
 from app.core.contact_center.schemas import (
@@ -117,9 +118,16 @@ def workspace(employee_id: Operator) -> OperatorWorkspace:
 
 
 @router.get("/calls/{call_id}")
-def call_details(call_id: str, db: Database, employee_id: Operator) -> OperatorCall:
+def call_details(
+    call_id: str,
+    db: Database,
+    request: Request,
+    employee_id: Operator,
+    viewer: Annotated[CurrentUser, Depends(require_operator)],
+) -> OperatorCall:
     detail = contact_center.call(call_id, employee_id, db)
     notes = [OperatorNote(call_id=call_id, **note.model_dump()) for note in contact_center.own_notes(db, employee_id, call_id)]
+    record_audit(db, "call.transcript.view", "call", call_id, user=viewer, request=request)
     return OperatorCall(**detail.model_copy(update={
         "events": [event for event in detail.events if event.type != "call.operator_note"],
     }).model_dump(), notes=notes)

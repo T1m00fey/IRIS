@@ -66,11 +66,12 @@ def require_operator(credentials: Annotated[HTTPAuthorizationCredentials | None,
         raise HTTPException(404, "Контакт-центр отключён")
     if credentials is None or len(credentials.credentials) > 4096:
         raise HTTPException(401, "Требуется токен оператора", headers={"WWW-Authenticate": "Bearer"})
+    from app.secrets import get_secret
     try:
-        tokens = json.loads(os.getenv("IRIS_OPERATOR_TOKENS", "{}"))
+        tokens = json.loads(get_secret("IRIS_OPERATOR_TOKENS", "{}") or "{}")
     except json.JSONDecodeError as error:
         raise HTTPException(503, "Токены операторов не настроены") from error
-    if not isinstance(tokens, dict) or os.getenv("IRIS_VOICE_TOKEN") in tokens:
+    if not isinstance(tokens, dict) or get_secret("IRIS_VOICE_TOKEN") in tokens:
         raise HTTPException(503, "Токены операторов не настроены")
 
     supplied_digest = sha256(credentials.credentials.encode()).digest()

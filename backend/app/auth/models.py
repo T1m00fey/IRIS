@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import ForeignKey
+from sqlalchemy import JSON, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -17,6 +17,10 @@ class UserRecord(Base):
     employee_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"), unique=True)
     password_hash: Mapped[str]
     demo_only: Mapped[bool]
+    failed_login_attempts: Mapped[int] = mapped_column(default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(default=None)
+    totp_secret: Mapped[str | None] = mapped_column(default=None)
+    totp_enabled: Mapped[bool] = mapped_column(default=False)
 
 
 class SessionRecord(Base):
@@ -37,3 +41,18 @@ class PreferencesRecord(Base):
     desktop_notifications: Mapped[bool] = mapped_column(default=False)
     sound_notifications: Mapped[bool] = mapped_column(default=True)
     notification_volume: Mapped[int] = mapped_column(default=75)
+
+
+class AuditLogRecord(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(index=True)
+    actor_user_id: Mapped[str | None] = mapped_column(index=True)
+    actor_username: Mapped[str | None] = mapped_column(index=True)
+    actor_role: Mapped[str | None]
+    action: Mapped[str] = mapped_column(index=True)
+    resource_type: Mapped[str] = mapped_column(index=True)
+    resource_id: Mapped[str | None] = mapped_column(index=True)
+    ip_address: Mapped[str | None]
+    details: Mapped[dict] = mapped_column(JSON, default=dict)

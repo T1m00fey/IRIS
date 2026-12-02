@@ -14,7 +14,7 @@ from app.auth.models import SessionRecord, UserRecord
 from app.database import SessionLocal, get_db
 
 
-Role = Literal["operator", "manager"]
+Role = Literal["operator", "manager", "auditor"]
 COOKIE_NAME = "iris_session"
 cookie_scheme = APIKeyCookie(name=COOKIE_NAME, scheme_name="IrisSession", auto_error=False)
 SessionToken = Annotated[str | None, Depends(cookie_scheme)]
@@ -87,6 +87,12 @@ def require_manager(user: Annotated[CurrentUser, Depends(require_user)]) -> Curr
 def require_operator(user: Annotated[CurrentUser, Depends(require_user)]) -> CurrentUser:
     if user.role != "operator" or user.employee_id is None:
         raise HTTPException(status_code=403, detail="Требуется учётная запись оператора")
+    return user
+
+
+def require_auditor_or_manager(user: Annotated[CurrentUser, Depends(require_user)]) -> CurrentUser:
+    if user.role not in {"manager", "auditor"}:
+        raise HTTPException(status_code=403, detail="Требуются права руководителя или аудитора")
     return user
 
 

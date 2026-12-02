@@ -14,6 +14,7 @@ from app.core.contact_center.schemas import Assignment, Code, QueueEntry, QueueR
 from app.core.crm_schemas import AccountDetail
 from app.core.schemas import Call, CallMessage, CallOutcome, Handoff, Ticket
 from app.database import SessionLocal
+from app.secrets import get_secret
 
 
 voice_bearer = HTTPBearer(scheme_name="VoiceBearer", auto_error=False)
@@ -21,11 +22,11 @@ VoiceCredentials = Annotated[HTTPAuthorizationCredentials | None, Depends(voice_
 
 
 def authorize_voice(credentials: VoiceCredentials) -> None:
-    token = os.getenv("IRIS_VOICE_TOKEN")
+    token = get_secret("IRIS_VOICE_TOKEN")
     if not service.enabled() or not token:
         raise HTTPException(status_code=503, detail="Интеграция Voice не настроена")
     try:
-        operator_tokens = json.loads(os.getenv("IRIS_OPERATOR_TOKENS", "{}"))
+        operator_tokens = json.loads(get_secret("IRIS_OPERATOR_TOKENS", "{}") or "{}")
     except ValueError:
         operator_tokens = {}
     if isinstance(operator_tokens, dict) and token in operator_tokens:

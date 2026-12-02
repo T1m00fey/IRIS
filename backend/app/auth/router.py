@@ -12,20 +12,24 @@ from sqlalchemy.dialects.sqlite import insert
 
 from app.auth import (
     COOKIE_NAME, CurrentUser, Database, SessionToken, demo_enabled, reject_cross_site_write,
-    require_user, token_hash, utc_now,
+    require_manager, require_user, token_hash, utc_now,
 )
 from app.auth.credentials import DUMMY_HASH, verify_password
 from app.auth.models import PreferencesRecord, SessionRecord, UserRecord
+from app.auth.totp import generate_totp_secret, totp_uri, verify_totp
+from app.core.audit import record_audit
 
 
 SESSION_LIFETIME = timedelta(hours=12)
 LOGIN_MAX_ATTEMPTS = 5
 LOGIN_LOCK_SECONDS = 300
+ACCOUNT_LOCK_SECONDS = 900
 _login_lock = Lock()
 _login_failures: dict[tuple[str, str], tuple[int, float]] = {}
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Авторизация"])
 User = Annotated[CurrentUser, Depends(require_user)]
+Manager = Annotated[CurrentUser, Depends(require_manager)]
 
 
 def reset_login_rate_limits() -> None:
@@ -76,6 +80,20 @@ def _clear_login_failures(key: tuple[str, str]) -> None:
 class LoginInput(BaseModel):
     username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
     password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    totp_code: Annotated[str | None, StringConstraints(strip_whitespace=True, min_length=6, max_length=12)] = None
+
+
+class TwoFactorCodeInput(BaseModel):
+    code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=6, max_length=12)]
+
+
+class TwoFactorSetupResponse(BaseModel):
+    secret: str
+    otpauth_uri: str
+
+
+class TwoFactorStatusResponse(BaseModel):
+    enabled: bool
 
 
 class Preferences(BaseModel):
@@ -94,7 +112,7 @@ def secure_cookie(request: Request) -> bool:
 
 
 @router.post("/login", responses={
-    401: {"description": "Неверные учётные данные"},
+    401: {"description": "Неверные учётные данные или код 2FA"},
     429: {"description": "Превышен лимит попыток входа"},
 })
 def login(data: LoginInput, request: Request, response: Response, db: Database, token: SessionToken) -> CurrentUser:
@@ -102,20 +120,68 @@ def login(data: LoginInput, request: Request, response: Response, db: Database, 
     key = _login_key(request, data.username)
     _check_login_rate_limit(key)
 
+    now = utc_now()
     user = db.scalar(select(UserRecord).where(UserRecord.username == data.username.casefold()))
+    if user is not None and user.locked_until is not None and user.locked_until > now:
+        retry_after = max(1, int((user.locked_until - now).total_seconds()))
+        record_audit(
+            db, "auth.login.locked", "auth", user.id,
+            actor_user_id=user.id, actor_username=user.username, actor_role=user.role,
+            request=request, details={"retry_after": retry_after},
+        )
+        raise HTTPException(
+            status_code=429,
+            detail="Учётная запись временно заблокирована после серии неудачных попыток.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     valid = verify_password(data.password, user.password_hash if user is not None else DUMMY_HASH)
     if not valid or user is None or (user.demo_only and not demo_enabled()):
         _record_login_failure(key)
+        if user is not None:
+            if user.locked_until is not None and user.locked_until <= now:
+                user.failed_login_attempts = 0
+                user.locked_until = None
+            user.failed_login_attempts += 1
+            if user.failed_login_attempts >= LOGIN_MAX_ATTEMPTS:
+                user.locked_until = now + timedelta(seconds=ACCOUNT_LOCK_SECONDS)
+            record_audit(
+                db, "auth.login.failed", "auth", user.id,
+                actor_user_id=user.id, actor_username=user.username, actor_role=user.role,
+                request=request, details={"attempts": user.failed_login_attempts},
+            )
+        else:
+            record_audit(
+                db, "auth.login.failed", "auth", None,
+                actor_username=data.username.casefold(), request=request,
+            )
         raise HTTPException(status_code=401, detail="Неверный логин или пароль")
+
+    if user.totp_enabled:
+        if not verify_totp(user.totp_secret, data.totp_code):
+            _record_login_failure(key)
+            user.failed_login_attempts += 1
+            if user.failed_login_attempts >= LOGIN_MAX_ATTEMPTS:
+                user.locked_until = now + timedelta(seconds=ACCOUNT_LOCK_SECONDS)
+            record_audit(
+                db, "auth.login.failed_2fa", "auth", user.id,
+                actor_user_id=user.id, actor_username=user.username, actor_role=user.role,
+                request=request, details={"attempts": user.failed_login_attempts},
+            )
+            detail = "Требуется одноразовый код 2FA" if not data.totp_code else "Неверный код 2FA"
+            raise HTTPException(status_code=401, detail=detail, headers={"X-2FA-Required": "true"})
+
     _clear_login_failures(key)
+    user.failed_login_attempts = 0
+    user.locked_until = None
 
     principal = CurrentUser.model_validate(user)
-    now = utc_now()
     db.execute(delete(SessionRecord).where(SessionRecord.expires_at <= now))
     if token and len(token) == 43:
         db.execute(delete(SessionRecord).where(SessionRecord.token_hash == token_hash(token)))
     new_token = token_urlsafe(32)
     db.add(SessionRecord(token_hash=token_hash(new_token), user_id=user.id, expires_at=now + SESSION_LIFETIME))
+    record_audit(db, "auth.login.success", "auth", user.id, user=principal, request=request, commit=False)
     db.commit()
 
     response.headers["Cache-Control"] = "no-store"
@@ -124,6 +190,46 @@ def login(data: LoginInput, request: Request, response: Response, db: Database, 
         secure=secure_cookie(request), httponly=True, samesite="lax",
     )
     return principal
+
+
+@router.post("/2fa/setup")
+def setup_2fa(user: Manager, db: Database, request: Request) -> TwoFactorSetupResponse:
+    record = db.get(UserRecord, user.id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    secret = generate_totp_secret()
+    record.totp_secret = secret
+    record.totp_enabled = False
+    record_audit(db, "auth.2fa.setup", "auth", user.id, user=user, request=request, commit=False)
+    db.commit()
+    return TwoFactorSetupResponse(secret=secret, otpauth_uri=totp_uri(secret, user.username))
+
+
+@router.post("/2fa/enable")
+def enable_2fa(data: TwoFactorCodeInput, user: Manager, db: Database, request: Request) -> TwoFactorStatusResponse:
+    record = db.get(UserRecord, user.id)
+    if record is None or not record.totp_secret:
+        raise HTTPException(status_code=400, detail="Сначала выполните настройку 2FA")
+    if not verify_totp(record.totp_secret, data.code):
+        raise HTTPException(status_code=400, detail="Неверный код 2FA")
+    record.totp_enabled = True
+    record_audit(db, "auth.2fa.enabled", "auth", user.id, user=user, request=request, commit=False)
+    db.commit()
+    return TwoFactorStatusResponse(enabled=True)
+
+
+@router.post("/2fa/disable")
+def disable_2fa(data: TwoFactorCodeInput, user: Manager, db: Database, request: Request) -> TwoFactorStatusResponse:
+    record = db.get(UserRecord, user.id)
+    if record is None or not record.totp_enabled:
+        raise HTTPException(status_code=400, detail="2FA не включена")
+    if not verify_totp(record.totp_secret, data.code):
+        raise HTTPException(status_code=400, detail="Неверный код 2FA")
+    record.totp_enabled = False
+    record.totp_secret = None
+    record_audit(db, "auth.2fa.disabled", "auth", user.id, user=user, request=request, commit=False)
+    db.commit()
+    return TwoFactorStatusResponse(enabled=False)
 
 
 @router.post("/logout", status_code=204)

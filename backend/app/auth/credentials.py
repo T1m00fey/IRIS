@@ -24,6 +24,9 @@ def encode_password(password: str) -> str:
     return f"{salt}:{derive_password(password, salt)}"
 
 
+from app.secrets import get_secret
+
+
 def verify_password(password: str, stored: str) -> bool:
     salt, expected = stored.split(":", 1)
     return compare_digest(derive_password(password, salt), expected)
@@ -32,9 +35,10 @@ def verify_password(password: str, stored: str) -> bool:
 def seed_auth(db: Session) -> None:
     demo = demo_enabled()
     roles = (
-        ("manager", "Руководитель SkyNet", None, os.getenv("IRIS_MANAGER_PASSWORD")),
+        ("manager", "Руководитель SkyNet", None, get_secret("IRIS_MANAGER_PASSWORD")),
         ("operator", "Оператор SkyNet", os.getenv("IRIS_OPERATOR_EMPLOYEE_ID", "operator_1"),
-         os.getenv("IRIS_OPERATOR_PASSWORD")),
+         get_secret("IRIS_OPERATOR_PASSWORD")),
+        ("auditor", "Аудитор ИБ SkyNet", None, get_secret("IRIS_AUDITOR_PASSWORD")),
     )
     for role, display_name, employee_id, configured_password in roles:
         if configured_password is None and not demo:
