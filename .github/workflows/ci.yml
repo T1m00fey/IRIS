@@ -42,7 +42,9 @@ jobs:
           .qa-venv/bin/ruff check --select E9,F63,F7,F82 backend voice scripts
           .qa-venv/bin/ruff check scripts
           python -m compileall -q backend voice scripts
-          .qa-venv/bin/pip-audit --require-hashes -r deploy/requirements.lock
+      - name: Audit locked runtime dependencies
+        # The runtime installation above already verifies every locked wheel hash.
+        run: .qa-venv/bin/pip-audit --disable-pip --require-hashes -r deploy/requirements.lock
       - name: Run Backend tests
         env:
           PYTHONPATH: backend
