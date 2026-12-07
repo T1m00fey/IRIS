@@ -11,16 +11,14 @@ import shutil
 import sqlite3
 import stat
 import subprocess
-import sys
 import tarfile
 import tempfile
 import zlib
 from contextlib import closing, contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from uuid import uuid4
-
 
 STAMP = "%Y%m%dT%H%M%S%fZ"
 ARCHIVE = re.compile(r"(iris-(\d{8}T\d{12}Z)-[a-f0-9]{12})\.tar\.gz\.age", re.ASCII)
@@ -41,14 +39,14 @@ class BackupError(Exception):
 
 
 def now():
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def parse_archive_name(name):
     match = ARCHIVE.fullmatch(name)
     if not match:
         raise ValueError("invalid snapshot name")
-    return match[1], datetime.strptime(match[2], STAMP).replace(tzinfo=timezone.utc)
+    return match[1], datetime.strptime(match[2], STAMP).replace(tzinfo=UTC)
 
 
 def valid_alias(alias):

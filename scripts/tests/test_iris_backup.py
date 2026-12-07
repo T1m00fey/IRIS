@@ -13,14 +13,13 @@ import tarfile
 import tempfile
 import unittest
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic, sleep
 from urllib.error import URLError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from aiohttp.test_utils import TestClient, TestServer
-
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "scripts/iris_backup.py"
@@ -242,7 +241,7 @@ class RecoveryTest(unittest.TestCase):
         manifest = json.loads(self.cli("verify", "--archive", self.latest, "--identity", self.key,
                                        "--scratch", self.base).stdout)
         self.assertEqual(manifest["revision"], self.revision)
-        self.assertLessEqual(datetime.fromisoformat(manifest["started_at"]), datetime.now(timezone.utc))
+        self.assertLessEqual(datetime.fromisoformat(manifest["started_at"]), datetime.now(UTC))
         rotation = self.base / "rotation"
         rotation.mkdir()
         old = Path(shutil.copyfile(self.older, rotation / self.older.name))
