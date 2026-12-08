@@ -101,11 +101,16 @@ function HistoryCalls({ departmentName, openCall, entries, now }: {
     placeholderData: keepPreviousData,
   })
   return <section className="panel cc-panel" aria-labelledby="cc-history-title">
-    <header className="cc-heading"><h2 id="cc-history-title">История звонков</h2><Link className="text-link cc-end-link" to="/calls">Полная история <ArrowUpRight size={14} aria-hidden="true" /></Link></header>
-    {query.isError ? <PanelMessage text="Не удалось загрузить историю звонков" retry={() => void query.refetch()} /> : query.data?.items.length ? <>
+    <header className="cc-heading cc-history-heading">
+      <h2 id="cc-history-title">История звонков</h2>
+      <div className="cc-history-actions">
+        <Link className="text-link cc-end-link" to="/calls">Полная история <ArrowUpRight size={14} aria-hidden="true" /></Link>
+        {!query.isError && !!query.data?.items.length && query.data.total > limit && <Pagination {...query.data} busy={query.isPlaceholderData} setOffset={setOffset} />}
+      </div>
+    </header>
+    {query.isError ? <PanelMessage text="Не удалось загрузить историю звонков" retry={() => void query.refetch()} /> : query.data?.items.length ?
       <CallRows calls={query.data.items} entries={entries} departmentName={departmentName} openCall={openCall} now={now} history />
-      {query.data.total > limit && <Pagination offset={query.data.offset} limit={limit} total={query.data.total} setOffset={setOffset} />}
-    </> : <PanelMessage text={query.isPending ? 'Загрузка истории…' : 'История звонков пуста'} />}
+      : <PanelMessage text={query.isPending ? 'Загрузка истории…' : 'История звонков пуста'} />}
   </section>
 }
 
@@ -208,7 +213,7 @@ export function ContactCenter() {
   const filteredQueue = waiting?.filter(row => (!department || row.department === department) && (!state || row.state === state))
 
   return <>
-    <PageHeading title="Контакт-центр" subtitle="Звонки, голосовые очереди и операторы" />
+    <PageHeading title="Контакт-центр" />
     <div className="cc layout-stack">
       <div className="cc-metrics" aria-label="Показатели контакт-центра">
         {metrics.map(([Icon, label, value]) => <div className="panel cc-metric" key={label}>
@@ -216,12 +221,12 @@ export function ContactCenter() {
           <div><span>{label}</span><strong className={typeof value === 'string' ? 'cc-duration' : undefined}>{typeof value === 'number' ? formatNumber(value) : value ?? '—'}</strong></div>
         </div>)}
       </div>
-      <nav className="panel cc-nav" aria-label="Разделы контакт-центра">
-        {views.map(([key, label, Icon]) => <Button key={key} variant="ghost" aria-current={view === key ? 'page' : undefined}
-          onClick={() => setParams(key === 'live' ? {} : { view: key })}><Icon size={17} aria-hidden="true" />{label}</Button>)}
-      </nav>
       <div className="cc-grid">
         <div className="cc-main layout-stack">
+          <nav className="panel cc-nav" aria-label="Разделы контакт-центра">
+            {views.map(([key, label, Icon]) => <Button key={key} variant="ghost" aria-current={view === key ? 'page' : undefined}
+              onClick={() => setParams(key === 'live' ? {} : { view: key })}><Icon size={17} aria-hidden="true" />{label}</Button>)}
+          </nav>
           {view === 'live' && <section className="panel cc-panel" aria-labelledby="cc-active-title">
             <header className="cc-heading"><h2 id="cc-active-title">Активные звонки</h2>{liveCalls && <span className="cc-count numeric">{formatNumber(liveCalls.length)}</span>}</header>
             {liveCalls?.length ? <CallRows calls={liveCalls} entries={entries} departmentName={departmentName} openCall={setSelectedId} now={now} />
@@ -254,19 +259,19 @@ export function ContactCenter() {
           </section>
           <section className="panel cc-panel" aria-labelledby="cc-load-title">
             <header className="cc-heading"><h2 id="cc-load-title">Нагрузка отделов</h2></header>
-            <ul className="cc-load">
-              {configured.map(item => {
-                const matchesDirection = (person: Employee) => matchesQueueDepartment(person, item.code)
-                const team = staff?.filter(matchesDirection)
-                const free = available?.filter(matchesDirection).length
-                const count = waiting?.filter(row => row.department === item.code).length
-                return <li key={item.code}>
-                  <strong>{item.name}</strong>
-                  {free !== undefined && count !== undefined && <progress aria-label={'Загрузка · ' + item.name} title="Ожидающие звонки относительно очереди и доступных операторов" max={Math.max(1, count + free)} value={count} />}
-                  <dl><div><dt>Сотрудники</dt><dd>{team?.length ?? '—'}</dd></div><div><dt>Доступно</dt><dd>{free ?? '—'}</dd></div><div><dt>В очереди</dt><dd>{count ?? '—'}</dd></div></dl>
-                </li>
-              })}
-            </ul>
+            <div className="cc-load">
+              <table aria-labelledby="cc-load-title">
+                <thead><tr><th scope="col">Отдел</th><th scope="col">Доступно</th><th scope="col">В очереди</th></tr></thead>
+                <tbody>{configured.map(item => {
+                  const matchesDirection = (person: Employee) => matchesQueueDepartment(person, item.code)
+                  const free = available?.filter(matchesDirection).length
+                  const count = waiting?.filter(row => row.department === item.code).length
+                  return <tr key={item.code}>
+                    <th scope="row">{item.name}</th><td>{free ?? '—'}</td><td data-waiting={Boolean(count)}>{count ?? '—'}</td>
+                  </tr>
+                })}</tbody>
+              </table>
+            </div>
           </section>
         </aside>
       </div>

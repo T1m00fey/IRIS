@@ -42,7 +42,7 @@ export function EmployeesPage() {
   const employees = useEmployees()
   const current = employees.data?.find(person => person.is_current)
   return <>
-    <PageHeading title="Сотрудники" subtitle="Состав контактного центра и статусы операторов" actions={current && <EmployeeActions employee={current} />} />
+    <PageHeading title="Сотрудники" actions={current && <EmployeeActions employee={current} />} />
     {employees.isPending || employees.isError || !employees.data.length ? <PageState loading={employees.isPending} error={employees.error} retry={() => void employees.refetch()} empty="Сотрудников пока нет" /> : <section className="panel">
       <div className="table-scroll" tabIndex={0} role="region" aria-label="Таблица сотрудников"><table className="data-table"><thead><tr><th scope="col">Сотрудник</th><th scope="col">Отдел</th><th scope="col">Статус</th><th scope="col">Обновлён</th></tr></thead>
         <tbody>{employees.data.map(person => <tr key={person.id}><td><strong>{person.full_name}</strong>{person.is_current && <span className="table-secondary">Ваш профиль</span>}</td><td>{departments[person.department]}</td><td><StatusBadge tone={employeeTones[person.status]}>{employeeStatuses[person.status]}</StatusBadge></td><td>{formatDate(person.updated_at)}</td></tr>)}</tbody>
@@ -67,7 +67,7 @@ export function WorkspacePage() {
   useEffect(() => { document.title = 'Рабочее место · IRIS'; return () => { document.title = 'IRIS · SkyNet' } }, [])
 
   return <>
-    <PageHeading title="Рабочее место" subtitle="Звонок, контекст клиента и согласованная сводка" actions={current && <EmployeeActions employee={current} />} />
+    <PageHeading title="Рабочее место" actions={current && <EmployeeActions employee={current} />} />
     <div className="workspace-grid">
       <div className="detail-stack">
         <section className="panel content-panel"><h2>Активные звонки</h2>

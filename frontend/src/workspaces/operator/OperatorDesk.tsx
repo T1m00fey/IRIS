@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FileText, Gauge,
-  History, Layers3, Phone, PhoneOff, Search, Sparkles, UserRound, VolumeX, Wallet, Wifi,
+  History, Layers3, Phone, PhoneOff, Search, Sparkles, UserRound, VolumeX, Wallet, Wifi, X,
 } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router'
 import { api } from '../../api/client'
@@ -12,6 +12,7 @@ import { StatusBadge } from '../../components/StatusBadge'
 import { Button } from '../../components/ui/button'
 import { initials, formatMoney, serviceStatuses } from '../../features/crm/CrmElements'
 import { Transcript } from '../../features/operations/CallContext'
+import { MicrophoneTest } from '../../features/settings/MicrophoneTest'
 import { callDepartments, callStatuses, outcomes, specializationLabels } from '../../features/operations/labels'
 import { formatDate, formatDuration, formatNumber } from '../../lib/format'
 import type { Call, Specialization } from '../../types/operations'
@@ -70,8 +71,11 @@ function CallBanner({ call, offer, brief, assignment, waitingCalls, voiceAvailab
   browserAudioConnected: boolean
   openCurrent?: () => void
 }) {
-  const { microphone, checkMicrophone } = useBrowserCallAudio()
+  const { microphone } = useBrowserCallAudio()
+  const [testOpen, setTestOpen] = useState(false)
+  const testDialog = useRef<HTMLDialogElement>(null)
   const checkingMicrophone = microphone?.status === 'checking'
+  useEffect(() => { if (assignment) setTestOpen(false) }, [assignment])
   const offered = assignment?.state === 'offered'
   const connected = assignment?.state === 'connected' && (!browserAudio || browserAudioConnected)
   const connecting = assignment?.state === 'accepted' || (assignment?.state === 'connected' && !connected)
@@ -113,11 +117,17 @@ function CallBanner({ call, offer, brief, assignment, waitingCalls, voiceAvailab
       {!assignment && call?.ended_at && call.duration_seconds != null && <span className={styles.elapsed}>
         <Clock3 size={15} aria-hidden="true" />Длительность <strong>{formatDuration(call.duration_seconds)}</strong>
       </span>}
-      {browserAudio && voiceAvailable && !assignment && <>
-        <Button onClick={() => void checkMicrophone()} disabled={checkingMicrophone}>
-          {checkingMicrophone ? 'Проверяем микрофон…' : 'Проверить микрофон'}
+      {!assignment && <>
+        <Button onClick={() => { testDialog.current?.showModal(); setTestOpen(true) }} aria-haspopup="dialog">
+          Проверить микрофон
         </Button>
-        {microphone?.status === 'ready' && <p className={styles.voiceStatus} role="status">Микрофон доступен</p>}
+        <dialog ref={testDialog} className={'panel ' + styles.audioTest} aria-labelledby="desk-microphone-title" onClose={() => setTestOpen(false)}>
+          <header className={styles.audioTestHeading}>
+            <h2 id="desk-microphone-title">Проверка микрофона</h2>
+            <form method="dialog"><Button type="submit" variant="ghost" className="icon-button" aria-label="Закрыть"><X size={19} aria-hidden="true" /></Button></form>
+          </header>
+          {testOpen && <MicrophoneTest dialog />}
+        </dialog>
       </>}
       {offered && <div className={styles.controls}>
         <Button onClick={() => runAction({ path: path + '/decline' })} disabled={disabled}>Пропустить</Button>
@@ -214,6 +224,10 @@ function CallSummary({ call, queueEntry, preview, detail, expanded, pending, run
         : <Button disabled={pending} onClick={() => runAction({ path: 'calls/' + encodeURIComponent(call.id) + '/confirm-summary' })}>Подтвердить сводку</Button>)}
     </div>}
   </>
+}
+
+function cleanHistoryText(value?: string | null) {
+  return value?.replace(/[\p{Cc}\p{Cf}\uFFFD]/gu, ' ').replace(/\s+/gu, ' ').trim()
 }
 
 function useOperatorCall(callId: string | null | undefined, enabled: boolean, scope: string = 'history') {
@@ -373,7 +387,7 @@ export function OperatorDesk() {
   if (!data) return <PageState loading={workspace.isPending} error={workspace.error} retry={() => void workspace.refetch()} />
 
   return <div className={styles.frame}>
-    <div className={'desk-grid ' + styles.grid} data-idle={!currentId && !selected ? 'true' : undefined}>
+    <div className={'desk-grid ' + styles.grid}>
       <section className={'panel desk-list ' + styles.callsPanel} aria-labelledby="desk-calls-heading">
         <h2 id="desk-calls-heading">Звонки <span className={styles.count} aria-label={formatNumber(data.waiting_calls) + ' звонков в очереди отдела'}>{formatNumber(data.waiting_calls)}</span></h2>
         <div className={'segmented ' + styles.listTabs} role="group" aria-label="Списки звонков">
@@ -425,13 +439,13 @@ export function OperatorDesk() {
             {canLoadDetail && detailQuery.isError && <p className="alert" role="alert">{detailQuery.error.message}</p>}
             {assignmentId && offer.isError && <p className="alert" role="alert">{offer.error.message}</p>}
           </>}
-          {tab === 'history' && (history.length || tickets.length ? <ul className="work-items">
+          {tab === 'history' && (history.length || tickets.length ? <ul className={styles.history}>
             {history.map(item => <li key={item.id}>
-              <button className="text-link" onClick={() => selectCall(item.id)}>{item.summary || callStatuses[item.status]}</button>
+              <button className="text-link" onClick={() => selectCall(item.id)}>{cleanHistoryText(item.summary) || callStatuses[item.status]}</button>
               <small>{formatDate(item.started_at)}</small>
             </li>)}
             {tickets.map(ticket => <li key={ticket.id}>
-              <Link className="text-link" to={'/operator/tickets/' + encodeURIComponent(ticket.id)}>{ticket.title}</Link>
+              <Link className="text-link" to={'/operator/tickets/' + encodeURIComponent(ticket.id)}>{cleanHistoryText(ticket.title)}</Link>
               <small>{formatDate(ticket.created_at)}</small>
             </li>)}
           </ul> : <p className="inline-empty">Доступных предыдущих звонков и обращений нет</p>)}
@@ -473,7 +487,7 @@ export function OperatorDesk() {
             </dl>
             {account.active_incidents.map(incident => <div className={'desk-incident ' + styles.incident} key={incident.id}>
               <AlertTriangle size={18} aria-hidden="true" />
-              <div><strong>Сетевой инцидент</strong><p>{incident.title}</p></div>
+              <div><strong>Сетевой инцидент</strong><p>{cleanHistoryText(incident.title)}</p></div>
             </div>)}
           </>}
           {customerId && customer.isFetching && !account && <p className="inline-empty" role="status">Загрузка счёта…</p>}

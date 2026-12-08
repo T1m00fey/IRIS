@@ -5,7 +5,7 @@ const managerScreens = [
   ['manager-home', '/manager', 'Главная', '/api/v1/dashboard'],
   ['contact-center', '/manager/contact-center', 'Контакт-центр', '/api/v1/manager/contact-center'],
   ['live-calls', '/live', 'Активные звонки', '/api/v1/calls'],
-  ['queues', '/queues', 'Очередь обращений', '/api/v1/tickets'],
+  ['queues', '/queues', 'Обращения', '/api/v1/tickets'],
   ['tickets', '/tickets', 'Обращения', '/api/v1/tickets'],
   ['ticket-drawer', '/tickets/T-1042', 'Интернет недоступен после оплаты', '/api/v1/tickets/T-1042'],
   ['customers', '/customers', 'Клиенты', '/api/v1/customers'],
@@ -27,12 +27,12 @@ const operatorScreens = [
 
 const sharedScreens = [
   ['settings', '/settings', 'Настройки', '/api/v1/auth/preferences'],
-  ['profile', '/profile', 'Мой профиль', '/api/v1/auth/me'],
+  ['profile', '/profile', 'Аккаунт', '/api/v1/auth/me'],
 ] as const
 
 const activeSections: Partial<Record<string, string>> = {
   'live-calls': 'Контакт-центр', 'call-history': 'Контакт-центр', 'call-detail': 'Контакт-центр',
-  'queues': 'Обращения', 'departments': 'Команда', 'network-incidents': 'Главная',
+  'departments': 'Команда', 'network-incidents': 'Главная',
 }
 
 const screenshots = process.env.IRIS_E2E_SCREENSHOTS || 'test-results/screenshots'
@@ -103,12 +103,34 @@ for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [1024, 76
           const layout = name === 'customers' ? '.crm-contact-list' : '.desk-grid'
           await expect(page.locator(layout)).toBeVisible()
         }
+        if (name === 'operator-analytics') {
+          const chart = page.getByRole('region', { name: 'Динамика звонков', exact: true })
+          const metrics = page.getByRole('region', { name: 'Личные показатели' })
+          await expect(chart.getByRole('img')).toBeVisible()
+          expect(Math.abs((await chart.boundingBox())!.width - (await metrics.boundingBox())!.width)).toBeLessThan(1)
+          await expect(chart.locator('details')).toHaveCount(0)
+          await expect(page.getByRole('heading', { name: 'Последние звонки', exact: true })).toHaveCount(0)
+        }
+        if (name === 'queues') await expect(page).toHaveURL(/\/tickets\?status=queued&sort=queue$/)
         const activeSection = activeSections[name]
         if (activeSection) {
           await expect(page.getByRole('navigation', { name: 'Разделы IRIS' }).getByRole('link', { name: activeSection }))
             .toHaveAttribute('aria-current', 'location')
         }
-        if (name === 'profile' && role === 'operator') await expect(page.getByRole('heading', { name: 'Рабочий профиль' })).toBeVisible()
+        if (name === 'settings') {
+          const main = page.getByRole('main')
+          const left = await main.getByRole('region', { name: role === 'manager' ? 'Компания' : 'Рабочее место', exact: true }).boundingBox()
+          const right = await main.getByRole('region', { name: role === 'manager' ? 'Уведомления' : 'Аккаунт', exact: true }).boundingBox()
+          const contentRight = await main.evaluate(element => element.getBoundingClientRect().right - parseFloat(getComputedStyle(element).paddingRight))
+          expect(left!.y).toBe(right!.y)
+          expect(right!.x).toBeGreaterThan(left!.x + left!.width)
+          expect(Math.abs(contentRight - right!.x - right!.width)).toBeLessThan(1)
+        }
+        if (name === 'profile') {
+          await expect(page).toHaveURL(/\/settings\?section=account$/)
+          await expect(pageHeading).toBeInViewport()
+          if (role === 'operator') await expect(page.getByRole('heading', { name: 'Рабочий профиль' })).toBeVisible()
+        }
         const filename = name === 'settings' || name === 'profile' ? role + '-' + name : name
         await capture(page, width, filename)
 

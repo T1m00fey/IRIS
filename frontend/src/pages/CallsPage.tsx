@@ -41,16 +41,17 @@ export function CallsPage({ live = false }: { live?: boolean }) {
   }
   const statuses = Object.entries(callStatuses).filter(([key]) => !live || key === 'active' || key === 'ringing')
   return <>
-    <PageHeading title={live ? 'Активные звонки' : 'История звонков'} subtitle={live ? 'Входящие и текущие звонки' : 'Результаты звонков, сводки и реплики'} />
+    <PageHeading title={live ? 'Активные звонки' : 'История звонков'} />
     <div className="panel filter-panel filters">
       <label className="filter-label">Статус<select className="field" value={status} onChange={event => change('status', event.target.value)}><option value="">Все статусы</option>{statuses.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
       <label className="filter-label">Отдел<select className="field" value={department} onChange={event => change('department', event.target.value)}><option value="">Все отделы</option>{Object.entries(departments).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       {!live && <label className="filter-label">Результат<select className="field" value={outcome} onChange={event => change('outcome', event.target.value)}><option value="">Все результаты</option>{Object.entries(outcomes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
       {(status || department || outcome) && <Button variant="ghost" onClick={() => setFilters({})}>Сбросить</Button>}
+      {!query.isError && !!query.data?.items.length && <Pagination total={query.data.total} offset={offset} limit={limit}
+        setOffset={value => { const next = new URLSearchParams(filters); next.set('offset', String(value)); setFilters(next) }} />}
     </div>
     {query.isPending || query.isError || !query.data.items.length ? <PageState loading={query.isPending} error={query.error} retry={() => void query.refetch()} empty={status || department || outcome ? 'По этим фильтрам звонков нет' : live ? 'Текущих звонков нет' : 'Звонков пока нет'} /> : <section className="panel">
       <CallsTable calls={query.data.items} history={!live} />
-      <Pagination total={query.data.total} offset={offset} limit={limit} setOffset={value => { const next = new URLSearchParams(filters); next.set('offset', String(value)); setFilters(next) }} />
     </section>}
   </>
 }

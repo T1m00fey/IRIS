@@ -31,7 +31,7 @@ function TicketContext({ ticket }: { ticket: Ticket }) {
   })
   const handoff = call.data?.handoff?.ticket_id === ticket.id ? call.data.handoff : null
   const summary = handoff?.summary || call.data?.summary
-  const description = handoff?.customer_request || (ticket.summary !== summary ? ticket.summary : null)
+  const description = handoff?.customer_report || handoff?.customer_request || (ticket.summary !== summary ? ticket.summary : null)
   const facts = handoff?.verified_facts.length ? handoff.verified_facts : call.data?.crm_checks
   const questions = [handoff?.open_question, ...(handoff?.secondary_questions ?? [])].filter(Boolean)
   const history = [

@@ -21,7 +21,7 @@ export function AnalyticsPage({ departmentView = false, embedded = false }: { de
   const query = useAnalytics()
   const data = query.data
   return <>
-    {!embedded && <PageHeading title={departmentView ? 'Отделы' : 'Аналитика'} subtitle="Текущая нагрузка контактного центра" />}
+    {!embedded && <PageHeading title={departmentView ? 'Отделы' : 'Аналитика'} />}
     {!data ? <PageState loading={query.isPending} error={query.error} retry={() => void query.refetch()} /> : <>
       {!departmentView && <div className="metrics">
         <div className="panel metric"><div className="metric-label">Сотрудники онлайн<UsersRound size={16} className="metric-icon" /></div><strong className="metric-value">{formatNumber(data.employees_online)}</strong></div>

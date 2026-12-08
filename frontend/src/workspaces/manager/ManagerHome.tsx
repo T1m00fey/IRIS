@@ -6,6 +6,7 @@ import { Link } from 'react-router'
 import { PageHeading } from '../../components/PageHeading'
 import { PageState } from '../../components/PageState'
 import { StatusBadge } from '../../components/StatusBadge'
+import { formatMetricDifference, MetricChange } from '../../components/ui/MetricChange'
 import { Button } from '../../components/ui/button'
 import { ticketStatuses, ticketTones } from '../../features/operations/labels'
 import { formatDate, formatDuration, formatNumber } from '../../lib/format'
@@ -19,10 +20,9 @@ const ticketDate = new Intl.DateTimeFormat('ru-RU', {
 
 function Delta({ change }: { change: number }) {
   const Icon = change > 0 ? ArrowUpRight : change < 0 ? ArrowDownRight : Minus
-  const value = change > 0 ? '+' + formatNumber(change) : formatNumber(change)
-  return <span className="manager-home-delta" title="Разница со вчерашним итогом">
-    <Icon size={14} aria-hidden="true" />{value}<span className="sr-only"> к вчерашнему итогу</span>
-  </span>
+  return <MetricChange direction={change} preference="increase" comparison="к вчерашнему итогу">
+    <Icon size={13} aria-hidden="true" />{formatMetricDifference(change)}
+  </MetricChange>
 }
 
 function EmployeeDistribution({ employees }: { employees: Employee[] }) {
@@ -125,7 +125,7 @@ export function ManagerHome() {
   }, [selectedIncident])
 
   return <>
-    <PageHeading title="Главная" subtitle="Общая ситуация в контакт-центре" />
+    <PageHeading title="Главная" />
     <div className="manager-home layout-stack">
       <div className="manager-home-metrics">
         {metrics.map(({ Icon, title, value, context, change, warning }) => <article className="panel manager-home-metric" key={title}>
@@ -139,73 +139,74 @@ export function ManagerHome() {
       </div>
       {!today && activity.isError && <PageState error={activity.error} retry={() => void activity.refetch()} />}
 
-      <div className="manager-home-overview">
-        <section className="panel content-panel manager-home-panel" aria-labelledby="manager-presence-title">
-          <header className="manager-home-section-heading"><h2 id="manager-presence-title">Текущая ситуация</h2></header>
-          {employees.data ? <EmployeeDistribution employees={employees.data} /> : <PageState loading={employees.isPending} error={employees.error} retry={() => void employees.refetch()} />}
-        </section>
-        <section className="panel content-panel manager-home-panel" aria-labelledby="manager-hourly-title">
-          <header className="manager-home-section-heading"><h2 id="manager-hourly-title">Звонки по часам</h2><small>Сегодня, МСК</small></header>
-          {today?.hourly_calls?.length === 24 ? <HourlyCalls key={today.date} series={today.hourly_calls} /> : <PageState loading={activity.isPending} error={activity.error} retry={() => void activity.refetch()} />}
-        </section>
-        <section className="panel content-panel manager-home-panel" aria-labelledby="manager-queues-title">
-          <header className="manager-home-section-heading">
-            <h2 id="manager-queues-title">Очереди</h2>
-            <Link className="text-link manager-home-link" to="/manager/contact-center">Все очереди <ArrowUpRight size={14} aria-hidden="true" /></Link>
-          </header>
-          {queueRows.length ? <ul className="manager-home-queues">
-            {queueRows.map(row => <li key={row.code}>
-              <div className="manager-home-queue-title"><h3>{row.name}</h3><strong>{formatNumber(row.waiting)} <small>ожидают</small></strong></div>
-              {row.available !== undefined && <progress aria-label={'Загрузка, ' + row.name} title="Доля ожидающих среди звонков и свободных операторов" max={Math.max(1, row.waiting + row.available)} value={row.waiting} />}
-              <div className="manager-home-queue-meta">
-                <span>Доступно · <strong>{row.available === undefined ? '—' : formatNumber(row.available)}</strong></span>
-                {row.averageWait !== null && <span>Ср. ожидание · <strong>{formatDuration(row.averageWait)}</strong></span>}
-              </div>
-            </li>)}
-          </ul> : <PageState loading={queue.isPending} error={queue.error} retry={() => void queue.refetch()}
-            empty={queue.data?.enabled ? 'Нет отделов с голосовой очередью' : 'Распределение звонков отключено'} />}
-        </section>
-      </div>
-
-      <div className="manager-home-lists">
-        <section className="panel content-panel manager-home-panel" aria-labelledby="manager-tickets-title">
-          <header className="manager-home-section-heading">
-            <h2 id="manager-tickets-title">Последние обращения</h2>
-            <Link className="text-link manager-home-link" to="/tickets">Все обращения <ArrowUpRight size={14} aria-hidden="true" /></Link>
-          </header>
-          {tickets.data?.items.length ? <div className="table-scroll" role="region" aria-label="Список последних обращений" tabIndex={0}>
-            <table className="data-table manager-home-ticket-table" role="table">
-              <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Номер и тема</th><th role="columnheader" scope="col">Клиент</th><th role="columnheader" scope="col">Время</th><th role="columnheader" scope="col">Статус</th></tr></thead>
-              <tbody role="rowgroup">{tickets.data.items.map(ticket => <tr key={ticket.id} role="row">
-                <td role="cell"><Link to={'/tickets/' + ticket.id}><span>{ticket.id}</span><strong>{ticket.title}</strong></Link></td>
-                <td role="cell">{ticket.customer_name || '—'}</td>
-                <td role="cell"><time dateTime={ticket.created_at}>{ticketDate.format(new Date(ticket.created_at))}</time></td>
-                <td role="cell"><StatusBadge tone={ticketTones[ticket.status]}>{ticketStatuses[ticket.status]}</StatusBadge></td>
-              </tr>)}</tbody>
-            </table>
-          </div> : <PageState loading={tickets.isPending} error={tickets.error} retry={() => void tickets.refetch()} empty="Обращений пока нет" />}
-        </section>
-
-        <section className="panel content-panel manager-home-panel" aria-labelledby="manager-incidents-title">
-          <header className="manager-home-section-heading">
-            <h2 id="manager-incidents-title">Сетевые инциденты</h2>
-            <Link to="/incidents" className="text-link manager-home-link">Все инциденты <ArrowUpRight size={14} aria-hidden="true" /></Link>
-          </header>
-          {incidents?.length ? <ul className="manager-home-incidents">
-            {incidents.slice(0, 5).map(incident => <li key={incident.id}>
-              <button type="button" className="manager-home-incident" onClick={() => setSelectedIncident(incident)} aria-haspopup="dialog">
-                <span className="icon-chip" data-warning="true"><AlertTriangle size={18} aria-hidden="true" /></span>
-                <span className="manager-home-incident-copy">
-                  <strong>{incident.title}</strong>
-                  {incident.address && <span>{incident.address}</span>}
-                  {incident.started_at && <time dateTime={incident.started_at}>Обнаружен · {formatDate(incident.started_at)}</time>}
-                  {incident.affected_customers != null && <span>Затронуто клиентов · {formatNumber(incident.affected_customers)}</span>}
-                </span>
-                <span className="manager-home-incident-end"><IncidentStatus incident={incident} /><ArrowRight size={16} aria-hidden="true" /></span>
-              </button>
-            </li>)}
-          </ul> : <PageState loading={dashboard.isPending} error={dashboard.error} retry={() => void dashboard.refetch()} empty="Активных инцидентов нет" />}
-        </section>
+      <div className="manager-home-content">
+        <div className="layout-stack">
+          <div className="panel content-panel manager-home-overview">
+            <section className="manager-home-panel" aria-labelledby="manager-presence-title">
+              <header className="manager-home-section-heading"><h2 id="manager-presence-title">Текущая ситуация</h2></header>
+              {employees.data ? <EmployeeDistribution employees={employees.data} /> : <PageState loading={employees.isPending} error={employees.error} retry={() => void employees.refetch()} />}
+            </section>
+            <section className="manager-home-panel" aria-labelledby="manager-hourly-title">
+              <header className="manager-home-section-heading"><h2 id="manager-hourly-title">Звонки по часам</h2><small>Сегодня, МСК</small></header>
+              {today?.hourly_calls?.length === 24 ? <HourlyCalls key={today.date} series={today.hourly_calls} /> : <PageState loading={activity.isPending} error={activity.error} retry={() => void activity.refetch()} />}
+            </section>
+          </div>
+          <section className="panel content-panel manager-home-panel" aria-labelledby="manager-tickets-title">
+            <header className="manager-home-section-heading">
+              <h2 id="manager-tickets-title">Последние обращения</h2>
+              <Link className="text-link manager-home-link" to="/tickets">Все обращения <ArrowUpRight size={14} aria-hidden="true" /></Link>
+            </header>
+            {tickets.data?.items.length ? <div className="table-scroll" role="region" aria-label="Список последних обращений" tabIndex={0}>
+              <table className="data-table manager-home-ticket-table" role="table">
+                <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Номер и тема</th><th role="columnheader" scope="col">Клиент</th><th role="columnheader" scope="col">Время</th><th role="columnheader" scope="col">Статус</th></tr></thead>
+                <tbody role="rowgroup">{tickets.data.items.slice(0, 5).map(ticket => <tr key={ticket.id} role="row">
+                  <td role="cell"><Link to={'/tickets/' + ticket.id}><span>{ticket.id}</span><strong title={ticket.title}>{ticket.title}</strong></Link></td>
+                  <td role="cell">{ticket.customer_name || '—'}</td>
+                  <td role="cell"><time dateTime={ticket.created_at}>{ticketDate.format(new Date(ticket.created_at))}</time></td>
+                  <td role="cell"><StatusBadge tone={ticketTones[ticket.status]}>{ticketStatuses[ticket.status]}</StatusBadge></td>
+                </tr>)}</tbody>
+              </table>
+            </div> : <PageState loading={tickets.isPending} error={tickets.error} retry={() => void tickets.refetch()} empty="Обращений пока нет" />}
+          </section>
+        </div>
+        <div className="layout-stack">
+          <section className="panel content-panel manager-home-panel" aria-labelledby="manager-queues-title">
+            <header className="manager-home-section-heading">
+              <h2 id="manager-queues-title">Очереди</h2>
+              <Link className="text-link manager-home-link" to="/manager/contact-center">Все очереди <ArrowUpRight size={14} aria-hidden="true" /></Link>
+            </header>
+            {queueRows.length ? <ul className="manager-home-queues">
+              {queueRows.map(row => <li key={row.code}>
+                <div className="manager-home-queue-title"><h3>{row.name}</h3><strong>{formatNumber(row.waiting)} <small>ожидают</small></strong></div>
+                {row.available !== undefined && <progress aria-label={'Загрузка, ' + row.name} title="Доля ожидающих среди звонков и свободных операторов" max={Math.max(1, row.waiting + row.available)} value={row.waiting} />}
+                <div className="manager-home-queue-meta">
+                  <span>Доступно · <strong>{row.available === undefined ? '—' : formatNumber(row.available)}</strong></span>
+                  {row.averageWait !== null && <span>Ср. ожидание · <strong>{formatDuration(row.averageWait)}</strong></span>}
+                </div>
+              </li>)}
+            </ul> : <PageState loading={queue.isPending} error={queue.error} retry={() => void queue.refetch()}
+              empty={queue.data?.enabled ? 'Нет отделов с голосовой очередью' : 'Распределение звонков отключено'} />}
+          </section>
+          <section className="panel content-panel manager-home-panel" aria-labelledby="manager-incidents-title">
+            <header className="manager-home-section-heading">
+              <h2 id="manager-incidents-title">Сетевые инциденты</h2>
+              <Link to="/incidents" className="text-link manager-home-link">Все инциденты <ArrowUpRight size={14} aria-hidden="true" /></Link>
+            </header>
+            {incidents?.length ? <ul className="manager-home-incidents">
+              {incidents.slice(0, 3).map(incident => <li key={incident.id}>
+                <button type="button" className="manager-home-incident" onClick={() => setSelectedIncident(incident)} aria-haspopup="dialog">
+                  <span className="icon-chip" data-warning="true"><AlertTriangle size={18} aria-hidden="true" /></span>
+                  <span className="manager-home-incident-copy">
+                    <strong>{incident.title}</strong>
+                    {incident.address && <span>{incident.address}</span>}
+                    {incident.affected_customers != null && <span>Затронуто клиентов · {formatNumber(incident.affected_customers)}</span>}
+                  </span>
+                  <span className="manager-home-incident-end"><IncidentStatus incident={incident} /><ArrowRight size={16} aria-hidden="true" /></span>
+                </button>
+              </li>)}
+            </ul> : <PageState loading={dashboard.isPending} error={dashboard.error} retry={() => void dashboard.refetch()} empty="Активных инцидентов нет" />}
+          </section>
+        </div>
       </div>
 
       <dialog ref={incidentDialog} className="panel manager-home-dialog" aria-labelledby="manager-incident-detail-title" onClose={() => setSelectedIncident(undefined)}>

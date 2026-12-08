@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, matchPath, NavLink, Outlet, useLocation } from 'react-router'
-import { BarChart3, Bell, ChevronDown, CircleHelp, Clock3, Headset, House, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Phone, Settings, Ticket, UserRound, Users, UsersRound, X } from 'lucide-react'
+import { BarChart3, Bell, ChevronDown, CircleHelp, Headset, House, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Phone, Settings, Ticket, Users, UsersRound, WifiOff, X } from 'lucide-react'
 import { PageHeading, PageHeadingTarget } from '../components/PageHeading'
 import { Button } from '../components/ui/button'
 import { api } from '../api/client'
@@ -49,8 +49,11 @@ export function AppShell() {
   const initials = user.full_name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase()
   const employee = workspace.data?.employee
   const isDesk = !isManager && location.pathname === '/workspace'
-  const incidents = dashboard.data?.active_incidents || []
-  const connectionText = { live: 'В реальном времени', polling: 'Резервное обновление', connecting: 'Подключение…', offline: 'Нет интернета' }[connection]
+  const incidents = dashboard.data?.active_incidents.slice(0, 3) ?? []
+  const incoming = employee && workspace.data?.assignment?.state === 'offered' ? workspace.data.assignment : undefined
+  const notificationCount = incidents.length + Number(Boolean(incoming))
+  const operatorVoiceUnavailable = workspace.data?.voice_available === false
+  const showNotifications = isManager || notificationCount > 0 || operatorVoiceUnavailable
   const CollapseIcon = collapsed ? PanelLeftOpen : PanelLeftClose
 
   useEffect(() => {
@@ -95,9 +98,6 @@ export function AppShell() {
         <NavLink className="wordmark" to={home(user)} aria-label="IRIS — главная" onClick={dismissOverlays}>
           <img src="/iris.svg" alt="" /><span>IRIS<small>{user.company || 'SkyNet'}</small></span>
         </NavLink>
-        <Button className="sidebar-toggle icon-button" variant="ghost" aria-label={collapsed ? 'Развернуть меню' : 'Свернуть меню'}
-          aria-controls="sidebar-navigation" aria-expanded={!collapsed} disabled={setPreference.isPending}
-          onClick={() => setPreference.mutate({ sidebar_collapsed: !collapsed })}><CollapseIcon size={18} /></Button>
         <Button ref={mobileCloseButton} className="sidebar-close icon-button" variant="ghost" aria-label="Закрыть меню"
           onClick={closeMobileMenu}><X size={21} /></Button>
       </div>
@@ -119,9 +119,6 @@ export function AppShell() {
             <ChevronDown size={17} className="profile-arrow" />
           </button>
           {popover === 'profile' && <div id="profile-options" className="panel profile-popover">
-            <NavLink to="/profile" onClick={dismissOverlays}><UserRound size={17} /> Мой профиль</NavLink>
-            {!isManager && <NavLink to="/profile#shift" onClick={dismissOverlays}><Clock3 size={17} /> Моя смена</NavLink>}
-            <NavLink to="/settings" onClick={dismissOverlays}><Settings size={17} /> Настройки</NavLink>
             <button onClick={() => logout.mutate()} disabled={logout.isPending}><LogOut size={17} /> Выйти</button>
             {logout.isError && <p className="alert" role="alert">{logout.error.message}</p>}
           </div>}
@@ -130,6 +127,9 @@ export function AppShell() {
     </aside>
     <div className="shell-main" inert={mobileOpen}>
       <header className="topbar">
+        <Button className="sidebar-toggle icon-button" variant="ghost" aria-label={collapsed ? 'Развернуть меню' : 'Свернуть меню'}
+          aria-controls="sidebar" aria-expanded={!collapsed} disabled={setPreference.isPending}
+          onClick={() => setPreference.mutate({ sidebar_collapsed: !collapsed })}><CollapseIcon size={19} aria-hidden="true" /></Button>
         <Button ref={menuButton} className="nav-toggle icon-button" variant="ghost" aria-label="Открыть меню" aria-controls="sidebar"
           aria-expanded={mobileOpen} onClick={() => setMobileOpen(true)}><Menu size={22} /></Button>
         <div className="topbar-heading" ref={setHeadingTarget} />
@@ -143,30 +143,42 @@ export function AppShell() {
             </select>
             <ChevronDown size={15} aria-hidden="true" />
           </label>}
-          <span className={'connection connection-' + connection} role="status" title={connectionText}>
-            <i aria-hidden="true" /><span>{connectionText}</span>
+          <span className={connection === 'offline' ? 'connection' : 'connection sr-only'} role="status" data-connection={connection}>
+            {connection === 'offline' && <WifiOff size={17} aria-hidden="true" />}
+            {{ live: 'В реальном времени', polling: 'Данные обновляются с задержкой', connecting: 'Подключение…', offline: 'Нет интернета' }[connection]}
           </span>
-          <div className="notification-anchor" data-shell-popover>
+          {showNotifications && <div className="notification-anchor" data-shell-popover>
             <Button variant="ghost" className="icon-button" aria-label="Уведомления" aria-expanded={popover === 'notifications'}
               aria-controls={popover === 'notifications' ? 'shell-notifications' : undefined}
-              onClick={event => togglePopover('notifications', event.currentTarget)}><Bell size={22} />{incidents.length > 0 && <i className="notification-dot" />}</Button>
+              onClick={event => togglePopover('notifications', event.currentTarget)}><Bell size={20} />{(notificationCount > 0 || operatorVoiceUnavailable) && <i className="notification-dot" />}</Button>
             {popover === 'notifications' && <section id="shell-notifications" className="panel notification-popover" aria-label="Уведомления">
-              <strong>Уведомления</strong>{incidents.length > 0 ? <ul>{incidents.map(incident => <li key={incident.id}>{incident.title}</li>)}</ul> : <p>Новых уведомлений нет</p>}
+              <strong>Уведомления</strong>
+              {isManager && (incidents.length ? <><ul>{incidents.map(incident => <li key={incident.id}>{incident.title}</li>)}</ul>
+                <Link className="text-link" to="/incidents" onClick={dismissOverlays}>Все активные инциденты</Link></> :
+                <p>{dashboard.isError ? 'Не удалось загрузить инциденты' : dashboard.isPending ? 'Загрузка…' : 'Активных инцидентов нет'}</p>)}
+              {incoming && <Link className="text-link" to={'/workspace?call=' + encodeURIComponent(incoming.call_id)} onClick={dismissOverlays}>Входящий звонок</Link>}
+              {operatorVoiceUnavailable && <p>Телефония недоступна</p>}
             </section>}
-          </div>
-          <div className="notification-anchor" data-shell-popover>
-            <Button variant="ghost" className="icon-button" aria-label="Помощь" aria-expanded={popover === 'help'}
+          </div>}
+          {isManager && <div className="notification-anchor" data-shell-popover>
+            <Button variant="ghost" className="icon-button" aria-label="Справка по интерфейсу" aria-expanded={popover === 'help'}
               aria-controls={popover === 'help' ? 'shell-help' : undefined}
-              onClick={event => togglePopover('help', event.currentTarget)}><CircleHelp size={22} /></Button>
-            {popover === 'help' && <section id="shell-help" className="panel notification-popover" aria-label="Помощь"><strong>Помощь</strong>
-              <p>{isManager ? 'Рабочие показатели доступны в разделе «Контакт-центр».' : 'Назначенные звонки и история доступны на рабочем месте.'}</p>
+              onClick={event => togglePopover('help', event.currentTarget)}><CircleHelp size={20} /></Button>
+            {popover === 'help' && <section id="shell-help" className="panel notification-popover" aria-label="Справка по интерфейсу">
+              <strong>Как пользоваться IRIS</strong>
+              <dl className="shell-help">
+                <div><dt>Контакт-центр</dt><dd>Очереди, текущие звонки и история.</dd></div>
+                <div><dt>Обращения</dt><dd>Поиск, фильтры и действия по заявке.</dd></div>
+                <div><dt>Колокольчик</dt><dd>Активные сетевые инциденты.</dd></div>
+                <div><dt>Меню профиля</dt><dd>Выход из IRIS.</dd></div>
+              </dl>
             </section>}
-          </div>
+          </div>}
         </div>
       </header>
       <main id="main" tabIndex={-1} className="main-content">
         <PageHeadingTarget.Provider value={headingTarget}>
-          {isDesk && <PageHeading title="Рабочее место" subtitle="Обслуживание клиентов и управление звонками" />}
+          {isDesk && <PageHeading title="Рабочее место" />}
           {changeStatus.isError && <p className="alert" role="alert">{changeStatus.error.message}</p>}
           {setPreference.isError && <p className="alert" role="alert">{setPreference.error.message}</p>}
           <BrowserCallAudioProvider assignmentId={workspace.data?.assignment?.id}>

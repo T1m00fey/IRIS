@@ -8,7 +8,7 @@ import '../styles/v3.css'
 import { AppShell } from '../layouts/AppShell'
 import { IncidentsPage } from '../pages/IncidentsPage'
 import { CallsPage, CallPage } from '../pages/CallsPage'
-import { TicketsPage, TicketPage } from '../pages/TicketsPage'
+import { QueueRedirect, TicketsPage } from '../pages/TicketsPage'
 import { LoginPage } from '../pages/LoginPage'
 import { OperatorDesk } from '../workspaces/operator/OperatorDesk'
 import { OperatorTicket } from '../workspaces/operator/OperatorTicket'
@@ -42,13 +42,13 @@ createRoot(document.getElementById('root')!).render(<StrictMode><QueryClientProv
           <Route path="manager" element={<ManagerHome />} />
           <Route path="manager/contact-center" element={<ContactCenter />} />
           <Route path="live" element={<CallsPage key="live" live />} />
-          <Route path="queues" element={<TicketsPage key="queue" queue />} />
+          <Route path="queues" element={<QueueRedirect />} />
           <Route path="customers" element={<Suspense fallback={<PageState loading />}><CustomersPage /></Suspense>} />
           <Route path="customers/:customerId" element={<Suspense fallback={<PageState loading />}><CustomersPage /></Suspense>} />
           <Route path="calls" element={<CallsPage />} />
           <Route path="calls/:callId" element={<CallPage />} />
           <Route path="tickets" element={<TicketsPage />} />
-          <Route path="tickets/:ticketId" element={<TicketPage />} />
+          <Route path="tickets/:ticketId" element={<TicketsPage />} />
           <Route path="employees" element={<TeamPage />} />
           <Route path="departments" element={<TeamPage initialTab="departments" />} />
           <Route path="analytics" element={<Suspense fallback={<PageState loading />}><CompanyAnalytics /></Suspense>} />

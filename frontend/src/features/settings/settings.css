@@ -1,64 +1,30 @@
+.iris-settings,
+.iris-settings-column {
+  display: grid;
+  gap: var(--layout-gap);
+}
+
 .iris-settings {
-  display: grid;
-  gap: var(--layout-gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  align-items: start;
+}
+
+.iris-settings-column {
   min-width: 0;
 }
 
-.iris-settings-nav {
-  display: flex;
-  flex-wrap: wrap;
-  padding: 0 0 7px;
-  gap: 6px;
-  border-bottom: 1px solid var(--border);
+.iris-settings-section {
+  padding: var(--card-padding);
+  scroll-margin-top: 100px;
 }
 
-.iris-settings-nav button {
-  display: inline-flex;
-  position: relative;
-  flex: 1 0 auto;
-  min-height: 46px;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  padding: 8px 12px;
-  border-radius: var(--control-radius);
-  font-weight: 570;
-  color: var(--muted-foreground);
-}
-
-.iris-settings-nav button:hover { background: var(--muted); color: var(--foreground); }
-.iris-settings-nav button[aria-pressed='true'] { background: var(--primary-light); color: var(--primary-hover); font-weight: 680; }
-.iris-settings-nav button[aria-pressed='true']::after {
-  position: absolute;
-  inset: auto 10px 0;
-  height: 2px;
-  background: var(--primary);
-  border-radius: 2px;
-  content: '';
-}
-
-.iris-settings-overview, .iris-settings-single, .iris-settings-top, .iris-settings-bottom {
-  display: grid;
-  gap: var(--layout-gap);
-  min-width: 0;
-}
-
-.iris-settings-top { grid-template-columns: minmax(0, .88fr) minmax(0, 1.12fr); }
-.iris-settings-bottom { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.iris-settings-single { max-width: 850px; }
-
-.iris-settings-card { padding: var(--card-padding); }
-.iris-settings-bottom .iris-settings-row { padding-block: 6px; }
-.iris-settings-card-heading { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
-.iris-settings-card-heading > div { min-width: 0; flex: 1; }
-.iris-settings-card-heading h2 { margin: 0; font-size: clamp(18px, 1.35vw, 22px); font-weight: 700; letter-spacing: -.025em; line-height: 1.2; overflow-wrap: anywhere; }
-.iris-settings-card-heading p { color: var(--muted-foreground); margin: 4px 0 0; font-size: 13px; line-height: 1.35; }
-.iris-settings-card-heading .badge { align-self: center; }
+.iris-settings-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.iris-settings-heading h2 { flex: 1; min-width: 0; margin: 0; font-size: 18px; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
 .iris-settings-icon {
   display: grid;
   place-items: center;
-  width: 42px;
-  height: 42px;
+  width: 36px;
+  height: 36px;
   flex: none;
   border-radius: 50%;
   color: var(--primary);
@@ -68,13 +34,11 @@
 .iris-settings-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; min-height: 46px; border-bottom: 1px solid var(--border); }
 .iris-settings-row:last-child { border-bottom: 0; padding-bottom: 0; }
 .iris-settings-row-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.iris-settings-row-copy strong, .iris-settings-sound strong { display: block; font-size: 14px; font-weight: 630; }
-.iris-settings-row-copy small, .iris-settings-sound small { display: block; color: var(--muted-foreground); font-size: 12px; line-height: 1.4; margin-top: 2px; }
+.iris-settings-row-copy strong, .iris-mic-heading strong { display: block; font-size: 14px; font-weight: 630; }
+.iris-settings-row-copy small, .iris-mic-heading small { display: block; color: var(--muted-foreground); font-size: 12px; line-height: 1.4; margin-top: 2px; }
 .iris-settings-row svg { flex: none; }
 .iris-settings-row-icon { color: var(--muted-foreground); }
 .iris-settings-value { max-width: 48%; text-align: right; color: var(--muted-foreground); overflow-wrap: anywhere; }
-.iris-settings-select { min-width: 0; max-width: 49%; }
-
 .iris-settings-switch {
   position: relative;
   display: inline-flex;
@@ -104,69 +68,71 @@
 
 .iris-settings-switch[aria-checked='true']::before { background: var(--primary); }
 .iris-settings-switch[aria-checked='true'] span { transform: translateX(20px); }
-.iris-settings-unavailable { color: var(--muted-foreground); }
 
-.iris-settings-theme {
-  display: grid;
-  justify-items: center;
-  gap: 4px;
-  width: min(150px, 100%);
-  padding: 12px;
-  border: 1px solid var(--primary);
-  border-radius: var(--control-radius);
-  color: var(--primary-hover);
-  background: var(--primary-light);
-  margin-bottom: 8px;
-}
-
-.iris-settings-theme span { font-size: 12px; }
-.iris-settings-permissions { margin: 0; padding: 0; list-style: none; }
-.iris-settings-permissions li { display: flex; align-items: center; gap: 9px; border-bottom: 1px solid var(--border); padding: 10px 0; line-height: 1.4; }
-.iris-settings-permissions li:last-child { border-bottom: 0; padding-bottom: 0; }
-.iris-settings-permissions svg { flex: none; color: var(--primary); }
-.iris-settings-permissions .iris-settings-unavailable svg { color: inherit; }
-
-.iris-settings-meter { height: 25px; display: flex; align-items: center; gap: 3px; }
-.iris-settings-meter i { height: 48%; width: 3px; border-radius: 3px; background: var(--border); }
-.iris-settings-meter i:nth-child(n+5) { height: 65%; }
-.iris-settings-meter i:nth-child(n+9) { height: 90%; }
-.iris-settings-meter i[data-active='true'] { background: var(--primary); }
 .iris-settings-audio-play.button { min-width: var(--control-height); padding-inline: 0; color: var(--primary-hover); background: var(--primary-light); }
-.iris-settings-sound {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  margin-top: 12px;
-  padding: 12px;
-  border-radius: var(--control-radius);
-  background: var(--primary-light);
-}
-.iris-settings-sound > svg { color: var(--primary); flex: none; }
-.iris-settings-sound > div { flex: 1 1 130px; }
-.iris-settings-sound .button { margin-left: auto; }
 .iris-settings-note { margin: 9px 0 0; font-size: 13px; }
 .iris-settings-note:not(.alert) { color: var(--muted-foreground); }
-.iris-settings-feedback { margin: 0; }
-.iris-settings-account { display: grid; gap: 10px 20px; margin: 0 0 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow-wrap: anywhere; }
+.iris-settings-account { display: grid; gap: 10px 20px; margin: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow-wrap: anywhere; }
 .iris-settings-account dt { font-size: 12px; color: var(--muted-foreground); }
 .iris-settings-account dd { margin: 2px 0 0; font-weight: 620; }
+.iris-account-identity { display: flex; align-items: center; gap: 12px; margin-block: 12px; padding: 12px; border-radius: var(--control-radius); background: var(--muted); overflow-wrap: anywhere; }
+.iris-account-identity .avatar { width: 42px; height: 42px; }
+.iris-account-identity strong, .iris-account-identity small { display: block; }
+.iris-account-identity small { margin-top: 2px; color: var(--muted-foreground); }
+.iris-account-details { margin-top: 14px; }
+.iris-settings-work-profile { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
+.iris-settings-work-profile h3 { margin: 0 0 8px; font-size: 14px; font-weight: 670; }
 .iris-settings-link { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; }
-
-@media (max-width: 1120px) {
-  .iris-settings-bottom { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-@media (max-width: 900px) {
-  .iris-settings-top { grid-template-columns: minmax(0, 1fr); }
-}
-
-@media (max-width: 620px) {
-  .iris-settings-bottom { grid-template-columns: minmax(0, 1fr); }
-  .iris-settings-nav button { justify-content: flex-start; }
-  .iris-settings-card-heading { flex-wrap: wrap; }
-}
 
 @media (prefers-reduced-motion: reduce) {
   .iris-settings-switch span { transition: none; }
 }
+
+.iris-mic-test {
+  min-width: 0;
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+}
+
+.iris-mic-heading { display: flex; align-items: center; gap: 10px; }
+.iris-mic-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; margin-top: 14px; }
+.iris-mic-controls > .button { min-height: 38px; }
+.iris-mic-level { flex: 1 1 155px; min-width: 0; padding-bottom: 5px; }
+.iris-mic-level-heading { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--muted-foreground); font-size: 12px; }
+.iris-mic-timer, .iris-mic-times { font-variant-numeric: tabular-nums; }
+.iris-mic-timer { color: var(--primary-hover); font-weight: 650; }
+.iris-mic-meter { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; }
+.iris-mic-meter span { height: 7px; border-radius: 3px; background: var(--muted); }
+.iris-mic-meter span[data-active='true'] { background: var(--primary); }
+.iris-mic-meter span[data-active='true']:nth-last-child(-n + 2) { background: var(--warning); }
+
+.iris-mic-result { display: flex; align-items: center; gap: 6px; margin: 12px 0 8px; font-size: 12px; color: var(--muted-foreground); }
+.iris-mic-result[data-success='true'] { color: var(--primary-hover); }
+.iris-mic-playback {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 10px 23px;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: var(--muted);
+}
+.iris-mic-play.button, .iris-mic-mute.button { flex: none; width: 36px; min-height: 36px; padding: 0; }
+.iris-mic-timeline { position: relative; min-width: 0; }
+.iris-mic-waveform { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: center; gap: 2px; height: 28px; }
+.iris-mic-waveform span { border-radius: 3px; background: color-mix(in srgb, var(--primary) 28%, var(--surface)); }
+.iris-mic-waveform-played { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--mic-played)) 0 0); }
+.iris-mic-waveform-played span { background: var(--primary); }
+.iris-mic-playhead { position: absolute; inset-block: 0; inset-inline-start: var(--mic-played); width: 2px; border-radius: 1px; background: var(--primary-hover); translate: -50% 0; }
+.iris-mic-seek { position: absolute; inset: 0 0 auto; width: 100%; height: 28px; margin: 0; appearance: none; background: transparent; cursor: pointer; }
+.iris-mic-seek::-webkit-slider-thumb { appearance: none; width: 2px; height: 24px; background: transparent; }
+.iris-mic-seek::-moz-range-thumb { width: 2px; height: 24px; border: 0; background: transparent; }
+.iris-mic-seek:disabled { opacity: 0; }
+.iris-mic-times { position: absolute; inset: calc(100% + 2px) 0 auto; display: flex; justify-content: space-between; gap: 4px; color: var(--muted-foreground); font-size: 11px; }
+.iris-mic-volume { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; }
+.iris-mic-volume-range { width: clamp(34px, 9vw, 52px); margin: 0; accent-color: var(--primary); }
+.iris-mic-playback-error { grid-column: 1 / -1; margin: 8px 0 0; color: var(--danger); font-size: 12px; }

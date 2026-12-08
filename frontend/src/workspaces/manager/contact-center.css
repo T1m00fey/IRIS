@@ -3,7 +3,7 @@
 .cc-metrics { grid-template-columns: repeat(auto-fit, minmax(146px, 1fr)); }
 .cc-grid { grid-template-columns: minmax(0, 2.25fr) minmax(275px, 1fr); align-items: start; }
 .cc-main, .cc-side { grid-template-columns: minmax(0, 1fr); }
-.cc-metric { display: flex; align-items: flex-start; gap: 12px; padding: 16px; min-width: 0; }
+.cc-metric { display: flex; align-items: flex-start; gap: 12px; padding: 12px; min-width: 0; }
 .cc-metric .icon-chip { width: 36px; height: 36px; border-radius: var(--control-radius); }
 .cc-metric > div { min-width: 0; }
 .cc-metric > div > span { color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
@@ -12,11 +12,13 @@
 .cc-nav { display: flex; gap: 4px; flex-wrap: wrap; padding: 5px; }
 .cc-nav [aria-current] { background: var(--primary-light); color: var(--primary-hover); }
 .cc-panel { min-width: 0; }
-.cc-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 10px; padding: 15px 16px 12px; }
+.cc-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 10px; padding: 12px 14px 8px; }
+.cc-history-heading, .cc-history-actions { align-items: center; }
+.cc-history-actions { display: flex; flex: 1; flex-wrap: wrap; gap: 8px 12px; }
 .cc-heading h2, .cc-drawer-heading h2 { margin: 0; font-size: 18px; font-weight: 670; letter-spacing: -.015em; }
 .cc-count { font-size: 12px; color: var(--muted-foreground); font-weight: 630; }
 .cc-end-link { display: inline-flex; gap: 4px; align-items: center; margin-inline-start: auto; font-size: 12px; }
-.cc-message { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--muted-foreground); padding: 12px 16px 17px; }
+.cc-message { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--muted-foreground); padding: 6px 14px 11px; }
 .cc-message[role='alert'] { color: var(--danger-text); }
 .cc-voice-notice { display: flex; align-items: center; gap: 8px; margin: 0 16px 16px; padding: 9px 11px; border-radius: var(--control-radius); background: var(--muted); color: var(--foreground); font-size: 13px; }
 .cc-voice-notice svg { color: var(--muted-foreground); flex: none; }
@@ -39,20 +41,19 @@
 .cc-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 16px 12px; }
 .cc-people, .cc-load { list-style: none; margin: 0; padding: 0 16px 9px; }
 .cc-people li { display: flex; align-items: center; gap: 8px; padding: 10px 0; }
-.cc-people li + li, .cc-load li + li { border-top: 1px solid var(--border); }
+.cc-people li + li { border-top: 1px solid var(--border); }
 .cc-people .cc-avatar { width: 32px; height: 32px; font-size: 11px; }
 .cc-person, .cc-person-status { display: grid; min-width: 0; gap: 3px; font-size: 13px; }
 .cc-person { flex: 1; overflow-wrap: anywhere; }
 .cc-person small, .cc-person-status small { color: var(--muted-foreground); font-size: 11px; }
 .cc-person-status { justify-items: end; text-align: right; }
-.cc-load li { display: grid; gap: 7px; padding: 11px 0; font-size: 13px; }
-.cc-load dl { margin: 0; display: flex; flex-wrap: wrap; gap: 5px 12px; color: var(--muted-foreground); font-size: 11px; }
-.cc-load dl div { display: flex; gap: 4px; }
-.cc-load dd { margin: 0; color: var(--foreground); font-weight: 650; font-variant-numeric: tabular-nums; }
-.cc-load progress { appearance: none; width: 100%; height: 5px; border: 0; border-radius: 5px; overflow: hidden; background: var(--primary-light); }
-.cc-load progress::-webkit-progress-bar { background: var(--primary-light); }
-.cc-load progress::-webkit-progress-value { background: var(--primary); }
-.cc-load progress::-moz-progress-bar { background: var(--primary); }
+.cc-load table { width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.cc-load th { text-align: start; font-weight: 580; }
+.cc-load :is(th, td) { padding: 6px 4px; border-bottom: 1px solid var(--border); }
+.cc-load :is(th, td):not(:first-child) { text-align: end; }
+.cc-load thead { color: var(--muted-foreground); }
+.cc-load tbody tr:last-child :is(th, td) { border-bottom: 0; }
+.cc-load td[data-waiting='true'] { color: var(--warning-text); font-weight: 700; }
 
 .cc-drawer {
   inset: 0 0 0 auto;

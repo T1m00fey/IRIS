@@ -26,10 +26,10 @@
   --radius: 14px;
   --control-radius: 9px;
   --control-height: 42px;
-  --card-padding: 22px;
-  --layout-gap: 18px;
-  --row-height: 56px;
-  --row-padding: 10px;
+  --card-padding: 16px;
+  --layout-gap: 14px;
+  --row-height: 48px;
+  --row-padding: 8px;
   --card-shadow: 0 1px 2px rgb(24 29 35 / 4%), 0 4px 12px rgb(24 29 35 / 3%);
 }
 
@@ -55,7 +55,7 @@ a:hover { text-decoration: none; }
 .page-heading-copy { min-width: 0; }
 .page-heading h1 {
   margin: 0;
-  font-size: clamp(28px, 2.05vw, 32px);
+  font-size: clamp(21px, 1.8vw, 26px);
   font-weight: 700;
   line-height: 1.12;
   letter-spacing: -.035em;
@@ -123,7 +123,9 @@ a:hover { text-decoration: none; }
 .table-secondary { display: block; margin-top: 3px; color: var(--muted-foreground); font-size: 12px; }
 .table-summary { min-width: 136px; max-width: 275px; }
 .line-clamp { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.pagination { border-top: 1px solid var(--border); padding: 10px 14px; justify-content: space-between; color: var(--muted-foreground); font-size: 13px; }
+.pagination { flex-wrap: nowrap; justify-content: flex-end; margin-inline-start: auto; color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pagination .actions { flex-wrap: nowrap; gap: 4px; }
+.pagination .button { width: 36px; min-height: 36px; }
 .page-state, .crm-state { display: grid; justify-items: center; align-content: center; gap: 9px; text-align: center; min-height: 156px; padding: var(--card-padding); color: var(--muted-foreground); overflow-wrap: anywhere; }
 .panel > .page-state { border: 0; box-shadow: none; }
 .page-state strong, .crm-state strong { color: var(--foreground); font-size: 15px; font-weight: 640; }
@@ -176,7 +178,7 @@ a:hover { text-decoration: none; }
 .voice-status svg { flex: none; }
 .inline-empty { font-size: 12px; color: var(--muted-foreground); padding-block: 5px; }
 @media (max-width: 1320px) {
-  :root { --card-padding: 20px; --layout-gap: 16px; }
+  :root { --card-padding: 15px; --layout-gap: 12px; }
 }
 @media (max-width: 1120px) {
   .data-table :is(th, td) { padding-inline: 10px; }
@@ -186,7 +188,7 @@ a:hover { text-decoration: none; }
   .workspace-grid > :last-child { grid-column: 2; }
 }
 @media (max-width: 630px) {
-  :root { --card-padding: 16px; --layout-gap: 14px; }
+  :root { --card-padding: 14px; --layout-gap: 12px; }
   .page-heading, .detail-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-grid, .workspace-grid { grid-template-columns: minmax(0, 1fr); }

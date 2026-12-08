@@ -5,6 +5,7 @@ import { api } from '../../api/client'
 import { PageHeading } from '../../components/PageHeading'
 import { PageState } from '../../components/PageState'
 import { MetricCard } from '../../components/ui/MetricCard'
+import { MetricChange, type MetricPreference } from '../../components/ui/MetricChange'
 import { departments } from '../../features/operations/labels'
 import { formatDuration, formatNumber } from '../../lib/format'
 import type { Employee } from '../../types/operations'
@@ -18,12 +19,12 @@ import './analytics.css'
 
 const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 })
 
-function AnalyticsMetric({ label, value, previous, duration = false, lowerIsBetter = false, icon, series, comparison }: {
+function AnalyticsMetric({ label, value, previous, duration = false, preference, icon, series, comparison }: {
   label: string
   value: number | null
   previous?: number | null
   duration?: boolean
-  lowerIsBetter?: boolean
+  preference?: MetricPreference
   icon: LucideIcon
   series?: number[]
   comparison: string
@@ -31,13 +32,12 @@ function AnalyticsMetric({ label, value, previous, duration = false, lowerIsBett
   const formatted = value === null ? '—' : duration ? formatDuration(value) : formatNumber(value)
   const delta = previous != null && previous > 0 && value !== null ? (value - previous) / previous : null
   const direction = delta === null || Math.abs(delta) < .0005 ? 0 : Math.sign(delta)
-  const tone = !direction ? 'neutral' : (direction < 0) === lowerIsBetter ? 'success' : 'danger'
   const Arrow = direction < 0 ? ArrowDown : ArrowUp
   const change = (direction > 0 ? '+' : direction < 0 ? '−' : '') + percent.format(Math.abs(delta ?? 0))
   const trend = delta !== null
-    ? <span className={'badge badge-' + tone} title={comparison} aria-label={change + ' ' + comparison}>
+    ? <MetricChange direction={direction} preference={preference} comparison={comparison}>
         {direction !== 0 && <Arrow size={13} aria-hidden="true" />}{change}
-      </span>
+      </MetricChange>
     : null
 
   return <MetricCard label={label} icon={icon} value={<><span>{formatted}</span>
@@ -92,10 +92,10 @@ function TicketProcessing({ report }: { report: CompanyReport }) {
   return <>
     <p className="analytics-note">Текущие статусы обращений, созданных в выбранном периоде</p>
     <dl className="analytics-ticket-list">
-      {rows.map(row => <div key={row.label}>
+      {rows.map(row => <div className="analytics-ticket-stat" key={row.label}>
         <dt><i data-tone={row.tone} aria-hidden="true" />{row.label}</dt><dd>{row.value === undefined ? '—' : formatNumber(row.value)}</dd>
       </div>)}
-      {counts?.average_seconds != null && <div><dt><Clock3 size={15} />Среднее время обработки</dt><dd>{formatDuration(counts.average_seconds)}</dd></div>}
+      {counts?.average_seconds != null && <div className="analytics-ticket-time"><dt><Clock3 size={15} aria-hidden="true" />Среднее время обработки</dt><dd>{formatDuration(counts.average_seconds)}</dd></div>}
     </dl>
   </>
 }
@@ -142,6 +142,7 @@ export function CompanyAnalytics() {
   const employees = useQuery({ queryKey: ['employees'], queryFn: ({ signal }) => api<Employee[]>('/api/v1/employees', { signal }) })
   const data = query.data
   const previousData = canCompare ? comparisonQuery.data : undefined
+  const hasDepartmentLoad = data?.by_department.some(row => row.total_calls || row.total_tickets || row.resolved_tickets)
   const [knownDepartments, setKnownDepartments] = useState<CompanyReport['departments']>([])
   const reportDepartments = data?.departments ?? previousData?.departments
   if (reportDepartments && reportDepartments !== knownDepartments) setKnownDepartments(reportDepartments)
@@ -158,7 +159,7 @@ export function CompanyAnalytics() {
   }
 
   return <>
-    <PageHeading title="Аналитика" subtitle="Показатели обслуживания, динамика звонков и результаты обращений" />
+    <PageHeading title="Аналитика" />
     <div className="company-analytics layout-stack">
       <div className="analytics-filters" role="group" aria-label="Фильтры аналитики">
         <label className="filter-label">Период<span className="analytics-period"><CalendarDays size={16} aria-hidden="true" />
@@ -184,31 +185,30 @@ export function CompanyAnalytics() {
         <PageState loading={query.isPending} error={query.error} retry={() => void query.refetch()} /> : <>
           {query.isError && <PageState error={query.error} retry={() => void query.refetch()} />}
           <div className="analytics-kpis">
-            <AnalyticsMetric label="Всего звонков" value={data.total_calls} previous={previousData?.total_calls} icon={Phone} series={data.daily.map(day => day.total_calls)} comparison={comparison} />
-            <AnalyticsMetric label="Принятые звонки" value={data.accepted_calls} previous={previousData?.accepted_calls} icon={Headset} series={data.daily.map(day => day.accepted_calls)} comparison={comparison} />
-            <AnalyticsMetric label="Среднее время ответа" value={data.average_answer_seconds} previous={previousData?.average_answer_seconds} icon={Clock3} comparison={comparison} duration lowerIsBetter />
-            <AnalyticsMetric label="Пропущенные звонки" value={data.abandoned_calls} previous={previousData?.abandoned_calls} icon={PhoneMissed} series={data.daily.map(day => day.abandoned_calls)} comparison={comparison} lowerIsBetter />
+            <AnalyticsMetric label="Всего звонков" value={data.total_calls} previous={previousData?.total_calls} icon={Phone} series={data.daily.map(day => day.total_calls)} comparison={comparison} preference="increase" />
+            <AnalyticsMetric label="Принятые звонки" value={data.accepted_calls} previous={previousData?.accepted_calls} icon={Headset} series={data.daily.map(day => day.accepted_calls)} comparison={comparison} preference="increase" />
+            <AnalyticsMetric label="Среднее время ответа" value={data.average_answer_seconds} previous={previousData?.average_answer_seconds} icon={Clock3} comparison={comparison} duration preference="decrease" />
+            <AnalyticsMetric label="Пропущенные звонки" value={data.abandoned_calls} previous={previousData?.abandoned_calls} icon={PhoneMissed} series={data.daily.map(day => day.abandoned_calls)} comparison={comparison} preference="decrease" />
+            <AnalyticsMetric label="Средняя длительность звонка" value={data.average_duration_seconds} icon={Hourglass} comparison={comparison} duration />
+            <AnalyticsMetric label="Среднее ожидание обращения" value={data.average_wait_seconds} previous={previousData?.average_wait_seconds} icon={Clock3} comparison={comparison} duration preference="decrease" />
           </div>
-          <div className="analytics-grid">
-            <AnalyticsPanel title="Динамика звонков" header={data.total_calls > 0 && <CallLegend />}>
-              {data.total_calls && data.daily.length ? <CallTrend key={dateKey} days={data.daily} /> : <PageState empty="За выбранный период звонков нет" />}
-            </AnalyticsPanel>
-            <AnalyticsPanel title="Результаты звонков">
-              {data.outcomes.some(row => row.count > 0) ? <OutcomeChart values={data.outcomes} /> : <PageState empty="За выбранный период результатов нет" />}
-            </AnalyticsPanel>
-            <AnalyticsPanel title="Эффективность сотрудников">
-              {employees.isError || employeeQuery.isError
-                ? <PageState error={employees.error ?? employeeQuery.error} retry={() => void (employees.isError ? employees.refetch() : employeeQuery.refetch())} />
-                : employees.isPending || employeeQuery.isLoading ? <PageState loading />
-                : <EmployeeTable key={dateKey + filters.department + filters.employee} rows={rows} report={data} />}
-            </AnalyticsPanel>
-            <AnalyticsPanel title="Обработка обращений"><TicketProcessing report={data} /></AnalyticsPanel>
+          <AnalyticsPanel title="Динамика звонков" header={data.total_calls > 0 && <CallLegend />}>
+            {data.total_calls && data.daily.length ? <CallTrend key={dateKey} days={data.daily} /> : <PageState empty="За выбранный период звонков нет" />}
+          </AnalyticsPanel>
+          <div className="analytics-operations-grid">
+            {hasDepartmentLoad && <AnalyticsPanel title="Нагрузка по отделам"><DepartmentLoad report={data} /></AnalyticsPanel>}
+            <div className="analytics-operations-summary">
+              <AnalyticsPanel title="Результаты звонков">
+                {data.outcomes.some(row => row.count > 0) ? <OutcomeChart values={data.outcomes} /> : <PageState empty="За выбранный период результатов нет" />}
+              </AnalyticsPanel>
+              {data.total_tickets > 0 && <AnalyticsPanel title="Обработка обращений"><TicketProcessing report={data} /></AnalyticsPanel>}
+            </div>
           </div>
-          {(data.average_duration_seconds !== null || data.average_wait_seconds !== null) && <dl className="panel analytics-secondary-metrics">
-            {data.average_duration_seconds !== null && <div><Phone size={16} /><dt>Средняя длительность разговора</dt><dd>{formatDuration(data.average_duration_seconds)}</dd></div>}
-            {data.average_wait_seconds !== null && <div><Hourglass size={16} /><dt>Среднее ожидание обращения</dt><dd>{formatDuration(data.average_wait_seconds)}</dd></div>}
-          </dl>}
-          <AnalyticsPanel title="Нагрузка по отделам"><DepartmentLoad report={data} /></AnalyticsPanel>
+          {(rows.length > 0 || employees.isError || employeeQuery.isError) && <AnalyticsPanel title="Эффективность сотрудников">
+            {employees.isError || employeeQuery.isError
+              ? <PageState error={employees.error ?? employeeQuery.error} retry={() => void (employees.isError ? employees.refetch() : employeeQuery.refetch())} />
+              : <EmployeeTable key={dateKey + filters.department + filters.employee} rows={rows} report={data} />}
+          </AnalyticsPanel>}
         </>}
     </div>
   </>

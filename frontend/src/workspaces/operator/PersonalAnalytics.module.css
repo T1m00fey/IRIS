@@ -3,18 +3,24 @@
 }
 
 .filters {
-  align-items: end;
-  gap: 10px 14px;
-  padding: 16px var(--card-padding);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
 }
 
 .filters label {
-  display: grid;
-  gap: 5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   color: var(--muted-foreground);
   font-size: 13px;
   font-weight: 550;
 }
+
+.periodControl { position: relative; }
+.periodControl svg { position: absolute; inset-inline-start: 10px; top: 50%; translate: 0 -50%; pointer-events: none; }
+.periodControl select { padding-inline-start: 32px; }
 
 .period,
 .scope,
@@ -52,10 +58,14 @@
 
 .grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--layout-gap);
-  align-items: start;
 }
+
+.grid > :only-child { grid-column: 1 / -1; }
+
+.results { display: flex; flex-direction: column; }
+.results .outcomeBody { flex: 1; align-content: center; margin-block: 8px; }
 
 .legend {
   display: flex;
@@ -90,21 +100,9 @@
 
 .plot {
   position: relative;
-  height: 195px;
+  height: clamp(218px, 24cqi, 320px);
   min-width: 0;
   margin: 12px 0 4px;
-}
-
-.chartData summary {
-  width: fit-content;
-  color: var(--primary-hover);
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 620;
-}
-
-.chartData > div {
-  margin-top: 8px;
 }
 
 .outcomeBody {
@@ -151,15 +149,13 @@
 }
 
 .outcomes li,
-.topics li,
-.history li {
+.topics li {
   gap: 10px;
   padding-block: 8px;
 }
 
 .outcomes strong,
-.topics strong,
-.detailList dd {
+.topics strong {
   font-variant-numeric: tabular-nums;
 }
 
@@ -169,49 +165,11 @@
   white-space: nowrap;
 }
 
-.topics li > div {
-  flex: 1;
-}
+.topics li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; }
+.topicBar { grid-column: 1 / -1; }
 
-.topics meter {
-  display: block;
-  width: min(100%, 280px);
-  height: 8px;
-  margin-top: 4px;
-  appearance: none;
-}
-
-.topics meter::-webkit-meter-bar {
-  border: 0;
-  background: var(--primary-light);
-}
-
-.topics meter::-webkit-meter-optimum-value {
-  background: var(--primary);
-}
-
-.topics meter::-moz-meter-bar {
-  background: var(--primary);
-}
-
-.detailList,
 .empty {
   margin: 0;
-}
-
-.detailList > div {
-  display: flex;
-  justify-content: space-between;
-  align-items: start;
-  gap: 6px 12px;
-  padding: 9px 0 0;
-  border-top: 1px solid var(--border);
-}
-
-.detailList dd {
-  margin: 0;
-  text-align: right;
-  font-weight: 620;
 }
 
 .scope {

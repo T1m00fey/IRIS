@@ -43,8 +43,8 @@ test('manager home charts and voice queues use their own data', async ({ page })
   } }))
 
   await page.goto('/manager')
-  await expect(page.getByRole('article').filter({ hasText: 'Звонки сегодня' })).toContainText('+14')
-  await expect(page.getByRole('article').filter({ hasText: 'Обращения' })).toContainText('26')
+  await expect(page.getByRole('article').filter({ hasText: 'Звонки сегодня' }).locator('.badge-success')).toContainText('+14')
+  await expect(page.getByRole('article').filter({ hasText: 'Обращения' }).locator('.badge-success')).toContainText('+8')
   await expect(page.getByRole('region', { name: 'Текущая ситуация' })).toContainText('Постобработка')
   const support = page.getByRole('region', { name: 'Очереди' }).getByRole('listitem').filter({ hasText: 'Техподдержка' })
   await expect(support).toContainText('2 ожидают')
@@ -71,6 +71,10 @@ test('manager home charts and voice queues use their own data', async ({ page })
   }
 
   await page.setViewportSize({ width: 1440, height: 900 })
+  const presence = (await page.getByRole('region', { name: 'Текущая ситуация' }).boundingBox())!
+  const hourly = (await page.getByRole('region', { name: 'Звонки по часам' }).boundingBox())!
+  expect(hourly.y).toBe(presence.y)
+  expect(hourly.width).toBeGreaterThan(presence.width)
   await hour.hover()
   await expect(page.getByText('Звонков · 7')).toBeVisible()
   if (screenshots) await page.screenshot({ path: screenshots + '/manager-dashboard-tooltip-1440.png', fullPage: true })

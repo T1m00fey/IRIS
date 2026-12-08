@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ArrowDownUp, CalendarDays, ChevronRight, CircleOff, Headset, Layers3, MoreHorizontal, Pause, Phone, Search, ShieldCheck, SlidersHorizontal, UsersRound, Wifi, X } from 'lucide-react'
+import { ArrowDownUp, ChevronRight, CircleOff, Headset, Layers3, MoreHorizontal, Pause, Phone, Search, ShieldCheck, SlidersHorizontal, UsersRound, Wifi, X } from 'lucide-react'
 import { PageHeading } from '../../../components/PageHeading'
 import { PageState } from '../../../components/PageState'
 import { Pagination } from '../../../components/Pagination'
@@ -10,13 +10,15 @@ import { MetricCard } from '../../../components/ui/MetricCard'
 import { employeeStatuses, employeeTones, specializationCodes, specializationDepartments, specializationLabels } from '../../../features/operations/labels'
 import { formatDate, formatDuration, formatNumber } from '../../../lib/format'
 import { useAnalytics } from '../../../pages/AnalyticsPage'
+import { useMoscowDay } from '../../operator/data'
+import { useEmployeeActivity } from '../analytics-data'
 import type { Employee, EmployeeStatus, Specialization } from '../../../types/operations'
 import { teamDepartments, useSaveSpecializations, useTeam, useTeamCalls, type ConnectedCall } from './data'
 import './team.css'
 
 const tabs = [
   { id: 'employees', label: 'Сотрудники' }, { id: 'departments', label: 'Отделы' },
-  { id: 'schedule', label: 'График смен' }, { id: 'roles', label: 'Роли и доступы' },
+  { id: 'roles', label: 'Роли и доступы' },
 ] as const
 
 type Tab = typeof tabs[number]['id']
@@ -31,7 +33,6 @@ const statuses: EmployeeStatus[] = ['available', 'busy', 'paused', 'lunch', 'wra
 const departmentIcons = { technical_support: Headset, billing: Layers3, connection: Wifi }
 const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 0 })
 const pageSize = 10
-const noShifts = 'Расписание смен недоступно в текущей конфигурации'
 
 function CallLink({ call, now }: { call: ConnectedCall; now: number }) {
   const since = call.assignment?.connected_at
@@ -108,6 +109,9 @@ export function TeamPage({ initialTab = 'employees' }: { initialTab?: Tab }) {
   const contact = useTeamCalls()
   const analytics = useAnalytics()
   const people = employeeQuery.data ?? []
+  const today = useMoscowDay()
+  const activity = useEmployeeActivity({ from: today, to: today, department: '', employee: '' }, people)
+  const handledCalls = new Map(activity.data?.map(row => [row.person.id, row.calls]))
   const calls = contact.data?.enabled && !contact.isError ? contact.data.calls : undefined
   const hasCalls = Boolean(calls?.size)
   const configuredDepartments = contact.data?.departments.filter(item => !specializationDepartments.has(item.code)) ?? []
@@ -157,7 +161,7 @@ export function TeamPage({ initialTab = 'employees' }: { initialTab?: Tab }) {
   }
 
   return <>
-    <PageHeading title="Команда" subtitle="Сотрудники, отделы и рабочие статусы" />
+    <PageHeading title="Команда" />
     <div className="team-page">
       <div className="team-page-left layout-stack">
         <div className="team-kpis">
@@ -194,6 +198,7 @@ export function TeamPage({ initialTab = 'employees' }: { initialTab?: Tab }) {
                 {calls && <Button className="icon-button team-filter-toggle" aria-label="Дополнительные фильтры" aria-expanded={showFilters}
                   aria-controls={id + '-filters'} onClick={() => setShowFilters(value => !value)}><SlidersHorizontal size={17} /></Button>}
                 {(search || department || status || (calls && callFilter)) && <Button variant="ghost" onClick={clearFilters}>Сбросить</Button>}
+                {!employeeQuery.isError && filtered.length > pageSize && <Pagination limit={pageSize} offset={currentOffset} total={filtered.length} setOffset={setOffset} />}
               </div>
               {calls && <div className="team-extra-filters" id={id + '-filters'} hidden={!showFilters}>
                 <label>Текущий звонок <select className="field" value={callFilter} onChange={event => updateFilter(setCallFilter, event.target.value)}>
@@ -202,6 +207,7 @@ export function TeamPage({ initialTab = 'employees' }: { initialTab?: Tab }) {
               </div>}
               {employeeQuery.isError || !employeeQuery.data ? <PageState loading={employeeQuery.isPending} error={employeeQuery.error} retry={() => void employeeQuery.refetch()} /> :
                 !filtered.length ? <PageState empty={people.length ? 'Сотрудники по фильтрам не найдены' : 'Список сотрудников пуст'} /> : <>
+                  {activity.isError && <p className="team-note" role="status">Не удалось загрузить звонки за день. <button className="text-link" onClick={() => void activity.refetch()}>Повторить</button></p>}
                   <p className="team-scroll-hint" id={id + '-employee-scroll'}>Прокрутите таблицу, чтобы увидеть звонки и действия</p>
                   <div className="table-scroll" tabIndex={0} role="region" aria-label="Таблица сотрудников" aria-describedby={id + '-employee-scroll'}>
                     <table className="data-table team-employees">
@@ -211,7 +217,7 @@ export function TeamPage({ initialTab = 'employees' }: { initialTab?: Tab }) {
                             Сотрудник <ArrowDownUp size={13} aria-hidden="true" />
                           </button>
                         </th>
-                        <th scope="col">Отдел</th><th scope="col">Специализации</th><th scope="col">Статус</th><th scope="col">Текущий звонок</th><th scope="col" aria-label="Действия" />
+                        <th scope="col">Отдел</th><th scope="col">Специализации</th><th scope="col">Статус</th><th scope="col" title="Принятые звонки за сегодня, МСК">Звонки за день</th><th scope="col">Текущий звонок</th><th scope="col" aria-label="Действия" />
                       </tr></thead>
                       <tbody>{filtered.slice(currentOffset, currentOffset + pageSize).map(person => {
                         const call = calls?.get(person.id)
@@ -221,13 +227,13 @@ export function TeamPage({ initialTab = 'employees' }: { initialTab?: Tab }) {
                           <td><span className="team-department-tag">{labels.get(person.department) ?? person.department}</span></td>
                           <td>{person.specializations?.length ? person.specializations.join(', ') : <span className="muted">—</span>}</td>
                           <td><StatusBadge tone={employeeTones[person.status]}>{employeeStatuses[person.status]}</StatusBadge></td>
+                          <td className="numeric">{activity.data ? formatNumber(handledCalls.get(person.id) ?? 0) : '—'}</td>
                           <td>{call ? <CallLink call={call} now={now} /> : <span className="muted">—</span>}</td>
                           <td><EmployeeActions person={person} call={call} showDetails={() => setDetailsId(person.id)} /></td>
                         </tr>
                       })}</tbody>
                     </table>
                   </div>
-                  {filtered.length > pageSize && <Pagination limit={pageSize} offset={currentOffset} total={filtered.length} setOffset={setOffset} />}
                 </>}
             </>}
             {localTab === 'departments' && <>
@@ -244,7 +250,6 @@ export function TeamPage({ initialTab = 'employees' }: { initialTab?: Tab }) {
                   </table>
                 </div>}
             </>}
-            {localTab === 'schedule' && <PageState empty={noShifts} />}
             {localTab === 'roles' && <dl className="team-roles">
               <div><dt><Headset size={18} /> Оператор <code>OPERATOR</code></dt><dd>Назначенные звонки, доступные обращения и личные настройки.</dd></div>
               <div><dt><ShieldCheck size={18} /> Руководитель <code>MANAGER</code></dt><dd>Общие данные CRM, звонков, обращений, команды и аналитики.</dd></div>
@@ -285,10 +290,6 @@ export function TeamPage({ initialTab = 'employees' }: { initialTab?: Tab }) {
           {contact.isError ? <p className="team-note" role="status">Данные по текущим звонкам недоступны. <button type="button" className="text-link" onClick={() => void contact.refetch()}>Повторить</button></p> :
             contact.isPending ? <p className="team-note" role="status">Загрузка текущих звонков…</p> :
               contact.data && !contact.data.enabled && <p className="team-note">Распределение звонков отключено</p>}
-        </section>
-        <section className="panel content-panel team-panel">
-          <h2><CalendarDays size={19} /> Ближайшие смены</h2>
-          <p className="team-schedule-empty">{noShifts}</p>
         </section>
       </aside>
       <dialog className="panel team-dialog" ref={dialog} aria-labelledby={id + '-details'} onClose={() => setDetailsId(null)}>

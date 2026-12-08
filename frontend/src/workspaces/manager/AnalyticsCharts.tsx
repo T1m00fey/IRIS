@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { MetricBar } from '../../components/ui/MetricBar'
 import { outcomes } from '../../features/operations/labels'
 import { formatNumber } from '../../lib/format'
 import { formatReportDay, type CompanyReport, type DailyActivity } from './analytics-data'
@@ -28,9 +29,9 @@ export function CallTrend({ days }: { days: DailyActivity[] }) {
   const magnitude = 10 ** Math.floor(Math.log10(targetStep))
   const step = [1, 2, 2.5, 5, 10].map(unit => unit * magnitude).find(unit => unit >= targetStep && Number.isInteger(unit)) ?? 10 * magnitude
   const intervals = Math.max(4, Math.ceil(peak / step))
-  const top = 12
-  const bottom = 197
-  const height = 225
+  const top = 10
+  const height = Math.round(Math.min(320, Math.max(218, width * .24)))
+  const bottom = height - 26
   const left = Math.max(35, formatNumber(step * intervals).length * 8 + 9)
   const right = width - 14
   const plotWidth = right - left
@@ -41,7 +42,13 @@ export function CallTrend({ days }: { days: DailyActivity[] }) {
   const selected = active === null ? null : days[active]
   const selectedX = selected && active !== null ? x(active) : 0
   const drawDots = days.length <= 14
-  const points = (key: typeof series[number]['key']) => days.map((day, index) => x(index) + ',' + y(day[key])).join(' ')
+  function linePath(key: typeof series[number]['key']) {
+    return days.reduce((path, day, index) => {
+      if (index === 0) return 'M ' + x(0) + ' ' + y(day[key])
+      const middle = (x(index - 1) + x(index)) / 2
+      return path + ' C ' + middle + ' ' + y(days[index - 1][key]) + ', ' + middle + ' ' + y(day[key]) + ', ' + x(index) + ' ' + y(day[key])
+    }, '')
+  }
 
   return <div className="analytics-chart-frame" ref={frame}>
     <svg className="analytics-trend" width="100%" height={height} viewBox={'0 0 ' + width + ' ' + height}
@@ -74,10 +81,10 @@ export function CallTrend({ days }: { days: DailyActivity[] }) {
         textAnchor={ticks.length === 1 ? 'middle' : tick === 0 ? 'start' : tick === ticks.length - 1 ? 'end' : 'middle'}>
         {formatReportDay(days[index].date)}
       </text>)}
-      {days.length > 1 && <polygon points={left + ',' + bottom + ' ' + points('total_calls') + ' ' + right + ',' + bottom} fill={'url(#' + fillId + ')'} />}
+      {days.length > 1 && <path d={linePath('total_calls') + ' L ' + right + ' ' + bottom + ' H ' + left + ' Z'} fill={'url(#' + fillId + ')'} />}
       {selected && <line className="analytics-guide" x1={selectedX} x2={selectedX} y1={top} y2={bottom} />}
       {series.map(item => <g key={item.key} style={{ color: item.color }}>
-        <polyline points={points(item.key)} fill="none" stroke="currentColor" strokeWidth={item.key === 'total_calls' ? 3 : 2.3}
+        <path d={linePath(item.key)} fill="none" stroke="currentColor" strokeWidth={item.key === 'total_calls' ? 3 : 2.3}
           strokeLinejoin="round" strokeDasharray={item.key === 'accepted_calls' ? '6 4' : undefined} />
         {drawDots && days.map((day, index) => <circle key={day.date} cx={x(index)} cy={y(day[item.key])} r={item.key === 'total_calls' ? 3.7 : 2.6} fill="currentColor" />)}
         {selected && <circle cx={selectedX} cy={y(selected[item.key])} r={5} fill="currentColor" stroke="var(--surface)" strokeWidth={1.8} />}
@@ -101,6 +108,7 @@ const outcomeColors = {
   ticket_created: 'var(--analytics-secondary)',
   unresolved: 'var(--analytics-green-light)',
   no_confirmation: 'var(--analytics-gray)',
+  resolved: 'var(--primary)',
   unknown: 'var(--border)',
 }
 
@@ -111,24 +119,30 @@ export function OutcomeChart({ values }: { values: CompanyReport['outcomes'] }) 
   return <div className="analytics-outcomes">
     <div className="analytics-donut">
       <svg viewBox="0 0 200 200" aria-hidden="true">
-        <circle cx="100" cy="100" r="79" fill="none" stroke="var(--muted)" strokeWidth="38" />
+        <circle cx="100" cy="100" r="79" fill="none" stroke="var(--muted)" strokeWidth="25" />
         {rows.map(row => {
           const portion = row.count * 100 / total
           const start = offset
           offset += portion
           const gap = rows.length > 1 ? Math.min(.7, portion / 4) : 0
           return <circle key={row.outcome} cx="100" cy="100" r="79" pathLength="100" fill="none"
-            stroke={outcomeColors[row.outcome]} strokeWidth="38" transform="rotate(-90 100 100)"
+            stroke={outcomeColors[row.outcome]} strokeWidth="25" transform="rotate(-90 100 100)"
             strokeDasharray={(portion - gap) + ' ' + (100 - portion + gap)} strokeDashoffset={-start} />
         })}
       </svg>
       <div className="analytics-donut-total"><strong>{formatNumber(total)}</strong><span>звонков завершено</span></div>
     </div>
     <ul className="analytics-outcome-list">
-      {rows.map(row => <li key={row.outcome}>
-        <i style={{ background: outcomeColors[row.outcome] }} />
-        <span>{row.outcome === 'unknown' ? 'Результат не указан' : outcomes[row.outcome]}</span><strong>{formatNumber(row.count)}</strong><small>{percent.format(row.count / total)}</small>
-      </li>)}
+      {rows.map(row => {
+        const color = outcomeColors[row.outcome]
+        const share = row.count / total
+        return <li key={row.outcome}>
+          <span className="analytics-outcome-dot" style={{ backgroundColor: color }} aria-hidden="true" />
+          <span className="analytics-outcome-label">{row.outcome === 'unknown' ? 'Результат не указан' : outcomes[row.outcome]}</span>
+          <strong>{formatNumber(row.count)}</strong><small>{percent.format(share)}</small>
+          <MetricBar fraction={share} color={color} className="analytics-outcome-bar" />
+        </li>
+      })}
     </ul>
   </div>
 }

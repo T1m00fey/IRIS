@@ -1,7 +1,5 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { StatusBadge } from '../../components/StatusBadge'
-import { Button } from '../../components/ui/button'
 import type { Tone } from '../../types/operations'
 import type { Payment } from './types'
 
@@ -61,32 +59,6 @@ export function CrmState({ title, description, children, error = false }: {
       <strong>{title}</strong>
       {description && <p className="muted">{description}</p>}
       {children}
-    </div>
-  )
-}
-
-export function CrmPagination({ offset, limit, total, onChange, busy = false }: {
-  offset: number
-  limit: number
-  total: number
-  onChange: (offset: number) => void
-  busy?: boolean
-}) {
-  return (
-    <div className="crm-pagination" aria-label="Пагинация">
-      <span className="muted" aria-live="polite">
-        {total ? `${offset + 1}–${Math.min(offset + limit, total)} из ${total}` : '0 записей'}
-      </span>
-      <div className="crm-pagination-actions">
-        <Button variant="ghost" aria-label="Предыдущая страница" disabled={busy || offset === 0}
-          onClick={() => onChange(Math.max(0, offset - limit))}>
-          <ChevronLeft size={16} />
-        </Button>
-        <Button variant="ghost" aria-label="Следующая страница" disabled={busy || offset + limit >= total}
-          onClick={() => onChange(offset + limit)}>
-          <ChevronRight size={16} />
-        </Button>
-      </div>
     </div>
   )
 }

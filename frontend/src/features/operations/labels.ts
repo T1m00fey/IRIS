@@ -18,6 +18,12 @@ export const callDepartments: Record<string, string> = {
   ])),
 }
 
+export function departmentWithSpecializations(department: string, skills: string[] = []) {
+  const name = callDepartments[department] ?? department
+  const extra = skills.filter(skill => skill !== specializationDepartments.get(department))
+  return extra.length ? name + ' ' + extra.join(' / ') : name
+}
+
 export const callStatuses: Record<CallStatus, string> = { ringing: 'Входящий', active: 'Активный', completed: 'Завершён', abandoned: 'Пропущен', failed: 'Сбой' }
 export const callTones: Record<CallStatus, Tone> = { ringing: 'info', active: 'success', completed: 'neutral', abandoned: 'warning', failed: 'danger' }
 export const outcomes: Record<Call['outcome'], string> = { unknown: 'В работе', answered: 'Консультация', ticket_created: 'Создано обращение', unresolved: 'Не решено', no_confirmation: 'Без подтверждения' }

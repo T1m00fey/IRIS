@@ -61,12 +61,12 @@ test('обзор показывает данные одного счёта и с
   await page.reload()
   await expect(account).toHaveValue('100047')
   await expect(page.getByRole('table').getByText('payment_100047')).toBeVisible()
-  await profile.getByRole('link', { name: 'Открыть заметки' }).click()
+  await profile.getByRole('link', { name: 'Заметки', exact: true }).click()
   await expect(profile.getByRole('heading', { name: 'Заметки о клиенте' })).toBeVisible()
 })
 
 for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [1024, 768], [390, 844]]) {
-  test('каталог, карточка и таблица на ширине ' + width, async ({ page }) => {
+  test('каталог и карточка на ширине ' + width, async ({ page }) => {
     await page.setViewportSize({ width, height })
     const catalog = page.getByRole('region', { name: 'Клиентская база' })
     const profile = page.getByRole('region', { name: 'Карточка выбранного клиента' })
@@ -88,19 +88,10 @@ for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [1024, 76
 
     await profile.getByRole('link', { name: 'Клиенты', exact: true }).click()
     await expect(catalog).toBeVisible()
-    await page.getByRole('link', { name: 'Таблица', exact: true }).click()
-    await expect(page.getByRole('table', { name: 'Клиенты' })).toBeVisible()
-    await expect(page).toHaveURL(/sort=name&view=table/)
+    await expect(page.getByRole('link', { name: 'Таблица', exact: true })).toHaveCount(0)
+    await page.goto('/customers?sort=name&view=table')
+    await expect(catalog.getByRole('link', { name: /Анна Петрова/ })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
-    if (width <= 780) {
-      const scroll = page.getByRole('region', { name: 'Таблица клиентской базы' })
-      expect(await scroll.evaluate(element => element.scrollWidth)).toBeGreaterThan(width)
-      await scroll.evaluate(element => { element.scrollLeft = 200 })
-      expect(await scroll.evaluate(element => element.scrollLeft)).toBeGreaterThan(0)
-      await scroll.evaluate(element => { element.scrollLeft = 0 })
-    }
-    if (screenshots) await page.screenshot({ path: screenshots + '/catalog-table-' + width + '.png', fullPage: true })
-    await page.getByRole('link', { name: 'Карточки', exact: true }).click()
     await expect(catalog.getByRole('combobox', { name: 'Сортировка клиентов' })).toHaveValue('name:asc')
     if (screenshots && width <= 780) await page.screenshot({ path: screenshots + '/catalog-' + width + '.png', fullPage: true })
   })
