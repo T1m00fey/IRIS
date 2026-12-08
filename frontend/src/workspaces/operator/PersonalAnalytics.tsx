@@ -1,10 +1,10 @@
 import { lazy, Suspense, useState } from 'react'
-import { Clock3, Headset, PhoneIncoming, TicketCheck, type LucideIcon } from 'lucide-react'
-import { Link } from 'react-router'
+import { CalendarDays, Clock3, Headset, PhoneIncoming, TicketCheck, type LucideIcon } from 'lucide-react'
 import { PageHeading } from '../../components/PageHeading'
 import { PageState } from '../../components/PageState'
-import { outcomes as callOutcomes } from '../../features/operations/labels'
-import { formatDate, formatDuration, formatNumber } from '../../lib/format'
+import { MetricBar } from '../../components/ui/MetricBar'
+import { formatMetricDifference, MetricChange, type MetricPreference } from '../../components/ui/MetricChange'
+import { formatDuration, formatNumber } from '../../lib/format'
 import { moscowDay, useMoscowDay, usePersonalAnalytics, type PersonalAnalytics } from './data'
 import type { Outcome } from './PersonalAnalyticsCharts'
 import styles from './PersonalAnalytics.module.css'
@@ -14,35 +14,35 @@ const OutcomeChart = lazy(() => import('./PersonalAnalyticsCharts').then(charts 
 
 const missing = 'Недостаточно данных'
 const dayMs = 86_400_000
-const signedCount = new Intl.NumberFormat('ru-RU', { signDisplay: 'always' })
 const periodFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'long', timeZone: 'UTC' })
 
 function shiftDate(day: string, offset: number) {
   return new Date(Date.parse(day) + offset * dayMs).toISOString().slice(0, 10)
 }
 
-function formatChange(value: number | null, previous: number | null | undefined, duration = false) {
-  if (value == null || previous == null || value === previous) return undefined
-  const difference = value - previous
-  return duration ? (difference > 0 ? '+' : '−') + formatDuration(Math.abs(difference)) : signedCount.format(difference)
+function periodChange(value: number | null, previous?: number | null) {
+  return value != null && previous != null && value !== previous ? value - previous : undefined
 }
 
-function Metric({ name, value, change, icon: Icon }: { name: string; value?: string; change?: string; icon: LucideIcon }) {
+function Metric({ name, value, change, duration = false, preference, icon: Icon }: {
+  name: string; value?: string; change?: number; duration?: boolean; preference?: MetricPreference; icon: LucideIcon
+}) {
   return <div className={'panel v3-metric ' + styles.metric}>
     <span className="icon-chip" aria-hidden="true"><Icon size={22} /></span>
     <div className="metric-copy">
       <div className="metric-caption">{name}</div>
       <strong className={value === undefined ? styles.unavailable : undefined}>{value ?? missing}</strong>
-      {change && <small className={styles.change}>{change} к предыдущему периоду</small>}
+      {change !== undefined && <small className={styles.change}>
+        <MetricChange direction={change} preference={preference}>{formatMetricDifference(change, duration)}</MetricChange> к предыдущему периоду
+      </small>}
     </div>
   </div>
 }
 
 function Activity({ days }: { days: PersonalAnalytics['daily'] }) {
-  const hasActivity = days.some(day => day.accepted_calls > 0 || day.resolved_tickets > 0)
   return <section className="panel content-panel" aria-labelledby="personal-activity">
-    <h2 id="personal-activity">Динамика звонков и решённых обращений</h2>
-    {hasActivity ? <Suspense fallback={<p className={styles.empty} role="status">График загружается…</p>}>
+    <h2 id="personal-activity">Динамика звонков</h2>
+    {days.length ? <Suspense fallback={<p className={styles.empty} role="status">График загружается…</p>}>
       <ActivityChart days={days} />
     </Suspense> : <p className={styles.empty}>За выбранный период нет принятых звонков и решённых обращений.</p>}
   </section>
@@ -57,7 +57,7 @@ function Results({ values }: { values: PersonalAnalytics['outcomes'] }) {
     { label: 'Консультация', count: counts.get('answered') ?? 0, color: '--muted-foreground' },
     { label: 'Без указанного результата', count: counts.get('unknown') ?? 0, color: '--foreground' },
   ]
-  return <section className="panel content-panel" aria-labelledby="personal-outcomes">
+  return <section className={'panel content-panel ' + styles.results} aria-labelledby="personal-outcomes">
     <h2 id="personal-outcomes">Результаты обслуживания</h2>
     {values.length > 0 ? <>
       <Suspense fallback={<p className={styles.empty} role="status">Диаграмма загружается…</p>}>
@@ -74,27 +74,11 @@ function TicketTopics({ rows }: { rows: PersonalAnalytics['topics'] }) {
     <p className={styles.scope}>По темам обращений, созданных за выбранный период.</p>
     {rows.length > 0 ? <ul className={styles.topics + ' work-items'}>
       {rows.map(topic => <li key={topic.title}>
-        <div>
-          <span>{topic.title}</span>
-          <meter min={0} max={rows[0].count} value={topic.count} aria-hidden="true" />
-        </div>
+        <span>{topic.title}</span>
         <strong>{formatNumber(topic.count)}</strong>
+        <MetricBar fraction={topic.count / rows[0].count} className={styles.topicBar} />
       </li>)}
     </ul> : <p className={styles.empty}>За выбранный период нет обращений с указанной темой.</p>}
-  </section>
-}
-
-function CallHistory({ calls }: { calls: PersonalAnalytics['recent_calls'] }) {
-  return <section className="panel content-panel" aria-labelledby="personal-history">
-    <h2 id="personal-history">Последние звонки</h2>
-    {calls.length > 0 ? <ul className={styles.history + ' work-items'}>
-      {calls.map(call => <li key={call.id}>
-        <div>
-          <Link className="text-link" to={'/workspace?call=' + encodeURIComponent(call.id)}>{call.caller_phone_masked || 'Номер недоступен'}</Link>
-          <small>{call.outcome === 'unknown' ? 'Без указанного результата' : callOutcomes[call.outcome]} · {formatDate(call.ended_at)}</small>
-        </div>
-      </li>)}
-    </ul> : <p className={styles.empty}>Здесь появятся звонки, которые вы обслужили за выбранный период.</p>}
   </section>
 }
 
@@ -116,11 +100,11 @@ export function PersonalAnalyticsPage() {
   const previous = comparison.data
 
   return <>
-    <PageHeading title="Моя аналитика" subtitle="Личные показатели обслуживания" />
+    <PageHeading title="Моя аналитика" />
     <div className={styles.page}>
       <div className="layout-stack">
-        <div className={'panel filters ' + styles.filters}>
-          <label><span id="personal-period-label">Период</span><select aria-labelledby="personal-period-label" className="field" value={period} onChange={event => {
+        <div className={styles.filters} role="group" aria-label="Период аналитики">
+          <label><span id="personal-period-label">Период</span><span className={styles.periodControl}><CalendarDays size={16} aria-hidden="true" /><select className="field" aria-labelledby="personal-period-label" value={period} onChange={event => {
             const next = event.target.value
             if (next === 'custom') { setCustomStart(from); setCustomEnd(to) }
             setPeriod(next)
@@ -129,7 +113,7 @@ export function PersonalAnalyticsPage() {
             <option value="7">Последние 7 дней</option>
             <option value="30">Последние 30 дней</option>
             <option value="custom">Произвольный период</option>
-          </select></label>
+          </select></span></label>
           {custom && <>
             <label>С <input className="field" type="date" min="0002-01-01" max={today} value={customStart} onChange={event => setCustomStart(event.target.value)} /></label>
             <label>По <input className="field" type="date" min={customStart || '0002-01-01'} max={today} value={customEnd} onChange={event => setCustomEnd(event.target.value)} /></label>
@@ -140,25 +124,15 @@ export function PersonalAnalyticsPage() {
           : !data ? <PageState loading={current.isPending} error={current.error} retry={() => void current.refetch()} />
           : <>
             <section className={'metrics ' + styles.metrics} aria-label="Личные показатели">
-              <Metric name="Принятые звонки" icon={PhoneIncoming} value={formatNumber(data.accepted_calls)} change={formatChange(data.accepted_calls, previous?.accepted_calls)} />
-              <Metric name="Решённые обращения" icon={TicketCheck} value={formatNumber(data.resolved_tickets)} change={formatChange(data.resolved_tickets, previous?.resolved_tickets)} />
-              <Metric name="Средняя длительность разговора" icon={Clock3} value={data.average_duration_seconds == null ? undefined : formatDuration(data.average_duration_seconds)} change={formatChange(data.average_duration_seconds, previous?.average_duration_seconds, true)} />
-              <Metric name="Время на линии" icon={Headset} value={data.line_seconds == null ? undefined : formatDuration(data.line_seconds)} change={formatChange(data.line_seconds, previous?.line_seconds, true)} />
+              <Metric name="Принятые звонки" icon={PhoneIncoming} value={formatNumber(data.accepted_calls)} change={periodChange(data.accepted_calls, previous?.accepted_calls)} preference="increase" />
+              <Metric name="Решённые обращения" icon={TicketCheck} value={formatNumber(data.resolved_tickets)} change={periodChange(data.resolved_tickets, previous?.resolved_tickets)} preference="increase" />
+              <Metric name="Средняя длительность разговора" icon={Clock3} value={data.average_duration_seconds == null ? undefined : formatDuration(data.average_duration_seconds)} change={periodChange(data.average_duration_seconds, previous?.average_duration_seconds)} duration />
+              <Metric name="Время на линии" icon={Headset} value={data.line_seconds == null ? undefined : formatDuration(data.line_seconds)} change={periodChange(data.line_seconds, previous?.line_seconds)} duration />
             </section>
+            <Activity days={data.daily} />
             <div className={styles.grid}>
-              <Activity days={data.daily} />
               <Results values={data.outcomes ?? []} />
-              <TicketTopics rows={data.topics ?? []} />
-              <div className="layout-stack">
-                <CallHistory calls={data.recent_calls ?? []} />
-                <section className="panel content-panel" aria-labelledby="personal-efficiency">
-                  <h2 id="personal-efficiency">Эффективность</h2>
-                  <dl className={styles.detailList}>
-                    <div><dt>Суммарное время соединений</dt><dd>{data.line_seconds == null ? missing : formatDuration(data.line_seconds)}</dd></div>
-                  </dl>
-                  <p className={styles.scope}>По времени подключения к разговорам.</p>
-                </section>
-              </div>
+              {Boolean(data.topics?.length) && <TicketTopics rows={data.topics} />}
             </div>
           </>}
       </div>

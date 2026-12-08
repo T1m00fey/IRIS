@@ -9,6 +9,8 @@
   grid-template-areas: 'list banner banner' 'list context customer';
   grid-template-rows: auto 1fr;
   gap: var(--desk-gap);
+  min-block-size: calc(100dvh - 114px);
+  align-items: stretch;
 }
 
 .callsPanel,
@@ -21,10 +23,6 @@
 .frame .callsPanel {
   min-height: clamp(510px, 74dvh, 790px);
   padding: var(--desk-padding);
-}
-
-.frame .grid[data-idle='true'] .callsPanel {
-  min-height: 0;
 }
 
 .callsPanel h2 {
@@ -502,6 +500,7 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: 'banner' 'list' 'context' 'customer';
     grid-template-rows: auto;
+    min-block-size: 0;
   }
 
   .frame .callsPanel {
@@ -519,4 +518,16 @@
   .controls {
     justify-content: flex-start;
   }
+}
+
+.audioTest { width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); margin: auto; padding: var(--card-padding); }
+.audioTest::backdrop { background: rgb(24 29 35 / 38%); }
+.audioTestHeading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.audioTestHeading h2 { margin: 0; font-size: 18px; font-weight: 670; }
+.history { display: grid; margin: 0; padding: 0; list-style: none; }
+.history li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px 12px; padding: 9px 0; border-top: 1px solid var(--border); }
+.history :global(.text-link) { text-align: start; overflow-wrap: anywhere; }
+.history small { color: var(--muted-foreground); white-space: nowrap; }
+@media (max-width: 1100px) {
+  .history li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }

@@ -28,9 +28,11 @@ test('empty voice queue and disabled voice are distinguishable from event stream
   await page.goto(route)
   const queue = page.getByRole('region', { name: 'Очередь звонков' })
   await expect(queue.getByText('Распределение голосовых звонков отключено')).toBeVisible()
-  await expect(page.getByRole('banner').getByText('В реальном времени', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'В реальном времени', exact: true })).toHaveAttribute('aria-current', 'page')
   await expect(page.getByText('Входящих и активных звонков нет')).toBeVisible()
-  await expect(page.getByRole('progressbar')).toHaveCount(0)
+  const workload = page.getByRole('table', { name: 'Нагрузка отделов' })
+  const departmentLoad = workload.getByRole('row', { name: /Техническая поддержка/ })
+  await expect(departmentLoad.getByRole('cell').last()).toHaveText('—')
   const height = (await queue.boundingBox())?.height ?? 0
   expect(height).toBeLessThan(150)
   await capture(page, 'contact-center-voice-disabled-1440')
@@ -38,7 +40,11 @@ test('empty voice queue and disabled voice are distinguishable from event stream
   enabled = true
   await page.reload()
   await expect(queue.getByText('Ожидающих звонков нет')).toBeVisible()
-  await expect(page.getByRole('progressbar')).toHaveCount(1)
+  await expect(departmentLoad.getByRole('cell').last()).toHaveText('0')
+  const nav = (await page.getByRole('navigation', { name: 'Разделы контакт-центра' }).boundingBox())!
+  const staff = (await page.getByRole('region', { name: 'Сотрудники' }).boundingBox())!
+  expect(nav.y).toBe(staff.y)
+  expect(nav.x + nav.width).toBeLessThan(staff.x)
   await capture(page, 'contact-center-empty-1440')
 })
 
@@ -86,8 +92,8 @@ test('active calls, voice queue and the call drawer use server data', async ({ p
   await expect(queue.getByText('Тестовый клиент в разговоре')).toHaveCount(0)
   await expect(page.getByText('1 мин 0 с', { exact: true }).first()).toBeVisible()
   await expect(page.getByText('2 мин 0 с в разговоре')).toBeVisible()
-  await expect(page.getByRole('progressbar')).toHaveAttribute('value', '3')
-  await expect(page.getByRole('progressbar')).toHaveAttribute('max', '4')
+  const loadRow = page.getByRole('table', { name: 'Нагрузка отделов' }).getByRole('row', { name: /Техническая поддержка/ })
+  await expect(loadRow.getByRole('cell')).toHaveText(['1', '3'])
   await capture(page, 'contact-center-active-1440')
 
   const callButton = active.getByRole('button', { name: /Тестовый клиент в разговоре/ })

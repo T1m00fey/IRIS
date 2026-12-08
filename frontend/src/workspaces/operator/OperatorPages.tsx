@@ -1,5 +1,4 @@
-import { UserRound } from 'lucide-react'
-import { departments, employeeStatuses, employeeTones } from '../../features/operations/labels'
+import { departmentWithSpecializations, employeeStatuses, employeeTones } from '../../features/operations/labels'
 import { Link, useParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
@@ -28,5 +27,12 @@ export function OperatorProfileDetails() {
   const workspace = useOperatorWorkspace()
   const employee = workspace.data?.employee
   if (!employee) return <PageState loading={workspace.isPending} error={workspace.error} retry={() => void workspace.refetch()} />
-  return <section className="panel content-panel" id="shift"><h2><UserRound size={19} /> Рабочий профиль</h2><dl className="key-values"><div><dt>Отдел</dt><dd>{departments[employee.department] || employee.department}</dd></div><div><dt>Статус</dt><dd><StatusBadge tone={employeeTones[employee.status]}>{employeeStatuses[employee.status]}</StatusBadge></dd></div><div><dt>Специализация</dt><dd>{employee.skills?.join(' · ') || '—'}</dd></div><div><dt>Смена</dt><dd>{employee.on_shift === undefined ? 'Расписание пока недоступно' : employee.on_shift ? 'На смене' : 'Вне смены'}</dd></div></dl></section>
+  return <div className="iris-settings-work-profile" id="shift">
+    <h3>Рабочий профиль</h3>
+    <dl className="iris-settings-account">
+      <div><dt>Отдел</dt><dd>{departmentWithSpecializations(employee.department, employee.skills)}</dd></div>
+      <div><dt>Статус</dt><dd><StatusBadge tone={employeeTones[employee.status]}>{employeeStatuses[employee.status]}</StatusBadge></dd></div>
+      <div><dt>Смена</dt><dd>{employee.on_shift === undefined ? 'Расписание пока недоступно' : employee.on_shift ? 'На смене' : 'Вне смены'}</dd></div>
+    </dl>
+  </div>
 }

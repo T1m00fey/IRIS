@@ -1,22 +1,18 @@
 import { useId, type ReactNode } from 'react'
-import { CircleCheck, LockKeyhole, type LucideIcon } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 
-export function SettingsCard({ title, description, icon: Icon, badge, children }: {
+export function SettingsSection({ id, title, icon: Icon, children }: {
+  id: string
   title: string
-  description: string
   icon: LucideIcon
-  badge?: string
   children: ReactNode
 }) {
-  const headingId = useId()
-  return <section className="panel iris-settings-card" aria-labelledby={headingId}>
-    <div className="iris-settings-card-heading">
+  const sectionId = 'settings-' + id
+  const headingId = sectionId + '-heading'
+  return <section id={sectionId} className="panel iris-settings-section" aria-labelledby={headingId}>
+    <div className="iris-settings-heading">
       <span className="iris-settings-icon"><Icon size={24} aria-hidden="true" /></span>
-      <div>
-        <h2 id={headingId}>{title}</h2>
-        <p>{description}</p>
-      </div>
-      {badge && <span className="badge badge-success">{badge}</span>}
+      <h2 id={headingId}>{title}</h2>
     </div>
     {children}
   </section>
@@ -53,17 +49,4 @@ export function SettingSwitch({ title, description, checked, disabled, onChange 
       <span />
     </button>
   </SettingRow>
-}
-
-export function UnavailableSetting({ title, reason }: { title: string; reason: string }) {
-  return <SettingRow title={title} description={reason}>
-    <LockKeyhole size={16} className="iris-settings-unavailable" aria-label="Недоступно" />
-  </SettingRow>
-}
-
-export function PermissionList({ allowed, restricted }: { allowed: string[]; restricted: string }) {
-  return <ul className="iris-settings-permissions">
-    {allowed.map(label => <li key={label}><CircleCheck size={19} aria-hidden="true" />{label}</li>)}
-    <li className="iris-settings-unavailable"><LockKeyhole size={16} aria-hidden="true" />{restricted}</li>
-  </ul>
 }

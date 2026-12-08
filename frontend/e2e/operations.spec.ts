@@ -27,6 +27,15 @@ test('operator opens the desk, checks live updates and reads available history',
   await expect(page.getByRole('heading', { name: 'Рабочее место' })).toBeVisible()
   const calls = page.locator('.desk-list')
   await expect(calls.getByRole('heading', { name: /^Звонки/ })).toBeVisible()
+  const desk = page.locator('.desk-grid')
+  const contextPanel = page.getByRole('region', { name: 'Контекст звонка' })
+  const customerPanel = page.getByRole('complementary', { name: 'Данные клиента' })
+  const [deskSize, contextSize, customerSize] = await Promise.all([
+    desk.boundingBox(), contextPanel.boundingBox(), customerPanel.boundingBox(),
+  ])
+  expect(deskSize!.height).toBeGreaterThanOrEqual(page.viewportSize()!.height - 120)
+  expect(contextSize!.y + contextSize!.height).toBeCloseTo(deskSize!.y + deskSize!.height, 0)
+  expect(customerSize!.y + customerSize!.height).toBeCloseTo(deskSize!.y + deskSize!.height, 0)
   await expect(page.getByRole('combobox', { name: 'Рабочий статус' })).toBeVisible()
   await expect(page.getByText('В реальном времени', { exact: true })).toBeVisible()
   if (!data.voice_available) await expect(page.getByText('Голосовые функции недоступны')).toBeVisible()

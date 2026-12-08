@@ -6,10 +6,10 @@ test.beforeEach(async ({ context }) => {
 })
 
 test('поиск по клиенту, телефону и счёту, фильтр и сортировка', async ({ page }) => {
-  await page.goto('/customers?view=table')
-  const table = page.getByRole('table', { name: 'Клиенты' })
+  await page.goto('/customers')
+  const catalog = page.locator('.crm-contact-list')
   const search = page.getByRole('searchbox', { name: 'Поиск клиентов' })
-  await expect(table).toBeVisible()
+  await expect(catalog).toBeVisible()
 
   for (const query of ['Петрова Анна', '8 (000) 000-00-42', '100042']) {
     const response = page.waitForResponse((result) => {
@@ -18,39 +18,38 @@ test('поиск по клиенту, телефону и счёту, фильт
     })
     await search.fill(query)
     expect((await response).ok()).toBeTruthy()
-    await expect(table.getByRole('link', { name: 'Анна Петрова', exact: true })).toBeVisible()
-    await expect(table.getByRole('row')).toHaveCount(2)
+    await expect(catalog.getByRole('link', { name: /Анна Петрова/ })).toBeVisible()
+    await expect(catalog.getByRole('listitem')).toHaveCount(1)
   }
 
   await page.getByRole('combobox', { name: 'Статус клиента' }).selectOption('suspended')
   await expect(page.getByText('Клиенты не найдены')).toBeVisible()
   await page.getByRole('button', { name: 'Сбросить' }).click()
   await expect(search).toHaveValue('')
-  await expect(table.getByRole('link', { name: 'Анна Петрова', exact: true })).toBeVisible()
+  await expect(catalog.getByRole('link', { name: /Анна Петрова/ })).toBeVisible()
 
-  const balance = table.getByRole('columnheader', { name: 'Баланс' })
-  await balance.getByRole('button').click()
-  await expect(balance).toHaveAttribute('aria-sort', /ascending|descending/)
-  await expect(page).toHaveURL(/sort=balance/)
-  const direction = await balance.getAttribute('aria-sort')
-  await balance.getByRole('button').click()
-  await expect(balance).toHaveAttribute('aria-sort', direction === 'ascending' ? 'descending' : 'ascending')
+  const sort = page.getByRole('combobox', { name: 'Сортировка клиентов' })
+  await sort.selectOption('balance:asc')
+  await expect(page).toHaveURL(/sort=balance&order=asc/)
+  await sort.selectOption('balance:desc')
+  await expect(page).toHaveURL(/sort=balance&order=desc/)
 })
 
 test('пагинация загружает следующую страницу и возвращает исходную', async ({ page }) => {
-  await page.goto('/customers?view=table')
-  const table = page.getByRole('table', { name: 'Клиенты' })
-  const next = page.getByRole('button', { name: 'Следующая страница' })
-  const previous = page.getByRole('button', { name: 'Предыдущая страница' })
-  await expect(table.getByRole('row')).toHaveCount(11)
-  const firstCustomer = table.getByRole('row').nth(1).getByRole('link').first()
+  await page.goto('/customers')
+  const catalog = page.locator('.crm-contact-list')
+  const pagination = page.locator('.crm-toolbar').getByRole('navigation', { name: 'Страницы списка' })
+  const next = pagination.getByRole('button', { name: 'Следующая страница' })
+  const previous = pagination.getByRole('button', { name: 'Предыдущая страница' })
+  await expect(catalog.getByRole('listitem')).toHaveCount(10)
+  const firstCustomer = catalog.getByRole('link').first()
   const customerUrl = await firstCustomer.getAttribute('href')
   expect(customerUrl).toBeTruthy()
 
   await next.click()
   await expect(page).toHaveURL(/offset=10/)
-  await expect(next).toBeDisabled()
   await expect(firstCustomer).not.toHaveAttribute('href', customerUrl!)
+  await expect(next).toBeDisabled()
 
   await previous.click()
   await expect(firstCustomer).toHaveAttribute('href', customerUrl!)

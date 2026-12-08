@@ -27,7 +27,7 @@ export function DashboardPage() {
     ] : []),
   ] : []
   return <>
-    <PageHeading title="Обзор контактного центра" subtitle="Звонки, обращения и состояние сети" actions={<Button asChild variant="primary"><Link to="/workspace">Рабочее место <ArrowUpRight size={14} /></Link></Button>} />
+    <PageHeading title="Обзор контактного центра" actions={<Button asChild variant="primary"><Link to="/workspace">Рабочее место <ArrowUpRight size={14} /></Link></Button>} />
     {!data ? <PageState loading={query.isPending} error={query.error} retry={() => void query.refetch()} /> : <>
       <div className="metrics">{metrics.map(metric => <div className="panel metric" key={metric.label}>
         <div className="metric-label">{metric.label}<metric.icon size={15} className="metric-icon" aria-hidden="true" /></div><strong className="metric-value">{metric.value}</strong>

@@ -9,9 +9,9 @@ import { Pagination } from '../../components/Pagination'
 import { StatusBadge } from '../../components/StatusBadge'
 import { Button } from '../../components/ui/button'
 import { departments, priorities, ticketStatuses, ticketTones } from '../operations/labels'
-import { formatDate, formatDuration, formatNumber } from '../../lib/format'
+import { formatDate, formatDuration } from '../../lib/format'
 import type { Employee, Ticket } from '../../types/operations'
-import { countTickets, filterTickets, getMatchingTickets, getTicketCounts, getTicketPage, ticketTabs, unassigned } from './data'
+import { filterTickets, getMatchingTickets, getTicketPage, unassigned } from './data'
 import { TicketDrawer } from './TicketDrawer'
 import './management.css'
 
@@ -60,7 +60,7 @@ function TicketTable({ tickets, selected, search, onSelect }: {
       }}>
         <td className="ticket-number numeric">{ticket.id}</td>
         <td className="ticket-subject"><Link id={'ticket-link-' + ticket.id} className="table-primary" aria-current={ticket.id === selected ? 'page' : undefined}
-          to={{ pathname: '/tickets/' + encodeURIComponent(ticket.id), search }}>{ticket.title}</Link></td>
+          to={{ pathname: '/tickets/' + encodeURIComponent(ticket.id), search }} title={ticket.title}>{ticket.title}</Link></td>
         <td>{ticket.customer_name || '—'}{ticket.account_number && <span className="table-secondary numeric ticket-account">{ticket.account_number}</span>}</td>
         <td className="ticket-department">{departments[ticket.department]}</td>
         <td><StatusBadge tone={ticket.priority === 'high' ? 'danger' : 'neutral'}>{priorities[ticket.priority]}</StatusBadge></td>
@@ -80,9 +80,10 @@ export function TicketManagement() {
   const { search, state } = useLocation()
   const [filters, setFilters] = useSearchParams()
   const navigate = useNavigate()
-  const [showAdditional, setShowAdditional] = useState(() => filters.has('account_number') || filters.has('customer_id'))
+  const [showAdditional, setShowAdditional] = useState(() => ['department', 'status', 'priority', 'assignee', 'sort', 'account_number', 'customer_id'].some(key => filters.has(key)))
   const searchInput = useRef<HTMLInputElement>(null)
-  const status = ticketTabs.find(tab => tab.status === filters.get('status'))?.status ?? ''
+  const statusParam = filters.get('status') ?? ''
+  const status = Object.hasOwn(ticketStatuses, statusParam) ? statusParam : ''
   const department = filters.get('department') ?? ''
   const priority = filters.get('priority') ?? ''
   const assignee = filters.get('assignee') ?? ''
@@ -99,7 +100,6 @@ export function TicketManagement() {
   for (const [key, value] of Object.entries({ department, priority, account_number: account, customer_id: customer })) {
     if (value) scope.set(key, value)
   }
-  const scopeKey = scope.toString()
   const listFilters = new URLSearchParams(scope)
   listFilters.set('sort', sort)
   const searchKey = listFilters.toString()
@@ -118,19 +118,12 @@ export function TicketManagement() {
     enabled: needsFullList,
     refetchInterval: syncInterval,
   })
-  const countsQuery = useQuery({
-    queryKey: ['tickets', 'counts', scopeKey],
-    queryFn: ({ signal }) => getTicketCounts(scopeKey, signal),
-    enabled: !needsFullList,
-    refetchInterval: syncInterval,
-  })
   const employees = useQuery({
     queryKey: ['employees'],
     queryFn: ({ signal }) => api<Employee[]>('/api/v1/employees', { signal }),
   })
   const results = needsFullList && matching.data ? filterTickets(matching.data, deferredTerm, assignee) : undefined
   const inStatus = results?.filter(ticket => !status || ticket.status === status)
-  const counts = needsFullList ? results && countTickets(results) : countsQuery.data
   const total = needsFullList ? inStatus?.length : page.data?.total
   const tickets = needsFullList ? inStatus?.slice(offset, offset + pageSize) : page.data?.items
   const query = needsFullList ? matching : page
@@ -173,17 +166,12 @@ export function TicketManagement() {
     if (link && document.activeElement === document.body) link.focus({ preventScroll: true })
   }, [state, ticketId, tickets])
 
-  const hasFilters = Boolean(department || priority || status || term || assignee || account || customer || sort !== 'newest')
+  const hasAdvancedFilters = Boolean(department || priority || status || assignee || account || customer || sort !== 'newest')
+  const hasFilters = hasAdvancedFilters || Boolean(term)
   return <div className="ticket-management">
-    <PageHeading title="Обращения" subtitle="Текущие и закрытые обращения клиентов" />
+    <PageHeading title="Обращения" />
     <div className={'ticket-management-layout' + (ticketId ? ' has-ticket' : '')}>
       <section className="panel ticket-register" aria-label="Список обращений" aria-busy={waiting || query.isPending}>
-        <div className="ticket-tabs" role="group" aria-label="Обращения по статусу">
-          {ticketTabs.map(tab => <button type="button" key={tab.status} aria-pressed={status === tab.status}
-            onClick={() => change('status', tab.status)}>
-            {tab.label}{counts?.[tab.status] !== undefined && <span className="ticket-count">{formatNumber(counts[tab.status])}</span>}
-          </button>)}
-        </div>
         <div className="ticket-toolbar">
           <div className="ticket-toolbar-fields">
             <label className="ticket-control ticket-search">
@@ -194,29 +182,30 @@ export function TicketManagement() {
                   value={term} onChange={event => change('q', event.target.value, true)} maxLength={200} />
               </span>
             </label>
-            <FilterSelect label="Отдел" placeholder="Все отделы" value={department} options={departments} onChange={value => change('department', value)} />
-            <FilterSelect label="Статус" placeholder="Все статусы" value={status} options={ticketStatuses} onChange={value => change('status', value)} />
-            <FilterSelect label="Приоритет" placeholder="Любой" value={priority} options={priorities} onChange={value => change('priority', value)} />
-            <FilterSelect label="Ответственный" placeholder="Все" value={assignee} options={assignees} onChange={value => change('assignee', value)} />
-            <FilterSelect label="Сортировка" value={sort} options={sortOptions} onChange={value => change('sort', value === 'newest' ? '' : value)} />
-            <Button aria-label="Дополнительные фильтры" aria-expanded={showAdditional} aria-controls="ticket-additional" onClick={() => setShowAdditional(open => !open)} className="ticket-more-button"><SlidersHorizontal size={16} /> Фильтры{(account || customer) && <span className="ticket-more-indicator" />}</Button>
+            <Button aria-expanded={showAdditional} aria-controls="ticket-additional" onClick={() => setShowAdditional(open => !open)} className="ticket-more-button"><SlidersHorizontal size={16} /> Фильтры{hasAdvancedFilters && <span className="ticket-more-indicator" title="Применены фильтры" aria-hidden="true" />}</Button>
+            <Button variant="ghost" className="ticket-reset" disabled={!hasFilters && !offset} onClick={() => {
+              setFilters({}, { preventScrollReset: true })
+              searchInput.current?.focus()
+            }}><X size={14} /> Сбросить фильтры</Button>
+            {total !== undefined && total > 0 && offset <= lastOffset && <Pagination total={total} offset={offset} limit={pageSize}
+              setOffset={value => change('offset', value ? String(value) : '')} />}
           </div>
           <div id="ticket-additional" className="ticket-additional" hidden={!showAdditional}>
             <div className="ticket-toolbar-fields">
+              <FilterSelect label="Отдел" placeholder="Все отделы" value={department} options={departments} onChange={value => change('department', value)} />
+              <FilterSelect label="Статус" placeholder="Все статусы" value={status} options={ticketStatuses} onChange={value => change('status', value)} />
+              <FilterSelect label="Приоритет" placeholder="Любой" value={priority} options={priorities} onChange={value => change('priority', value)} />
+              <FilterSelect label="Ответственный" placeholder="Все" value={assignee} options={assignees} onChange={value => change('assignee', value)} />
+              <FilterSelect label="Сортировка" value={sort} options={sortOptions} onChange={value => change('sort', value === 'newest' ? '' : value)} />
               <label className="ticket-control">Лицевой счёт<input className="field" value={account} onChange={event => change('account_number', event.target.value, true)} /></label>
               <label className="ticket-control">ID клиента<input className="field" value={customer} onChange={event => change('customer_id', event.target.value, true)} /></label>
             </div>
           </div>
-          {hasFilters && <Button variant="ghost" className="ticket-reset" onClick={() => {
-            setFilters({}, { preventScrollReset: true })
-            searchInput.current?.focus()
-          }}><X size={14} /> Сбросить фильтры</Button>}
+
         </div>
         {tickets?.length ? <TicketTable tickets={tickets} selected={ticketId} search={search} onSelect={selectTicket} /> :
           <PageState loading={waiting || query.isPending || (total !== undefined && offset > lastOffset)} error={query.error}
             retry={() => void query.refetch()} empty={hasFilters ? 'По этим фильтрам обращений нет' : 'Обращений пока нет'} />}
-        {total !== undefined && total > 0 && offset <= lastOffset && <Pagination total={total} offset={offset} limit={pageSize}
-          setOffset={value => change('offset', value ? String(value) : '')} />}
       </section>
       {ticketId && <TicketDrawer key={ticketId} ticketId={ticketId} search={search} />}
     </div>

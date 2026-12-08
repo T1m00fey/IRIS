@@ -20,11 +20,14 @@ async function mockAnalytics(page: Page) {
     const to = filters.get('to_date')!
     const person = employees.find(employee => employee.id === filters.get('employee_id'))
     const department = filters.get('department')
-    const empty = from < '2026-04-05'
+    const days = (Date.parse(to) - Date.parse(from)) / 86400000 + 1
+    const monthly = days === 30
+    const hasTickets = monthly || from === '2026-04-12'
+    const empty = to < '2026-04-05'
     const prior = to < '2026-04-12'
-    const multiplier = empty ? 0 : person ? .055 : department ? .46 : 1
+    const multiplier = empty || (monthly && person) ? 0 : person ? .055 : department ? .46 : 1
     const scale = (value: number) => Math.round(value * multiplier * (prior ? .8 : 1))
-    const daily = Array.from({ length: (Date.parse(to) - Date.parse(from)) / 86400000 + 1 }, (_, index) => {
+    const daily = Array.from({ length: days }, (_, index) => {
       const date = new Date(Date.parse(from) + index * 86400000).toISOString().slice(0, 10)
       const day = Number(date.slice(-2)) - (prior ? 5 : 12)
       const total_calls = from === to && !prior && !empty ? 1 : scale(totals[day] ?? 0)
@@ -38,10 +41,10 @@ async function mockAnalytics(page: Page) {
     const noConfirmation = Math.floor(total * .06)
     return route.fulfill({ json: {
       total_calls: total, accepted_calls: sum(daily.map(day => day.accepted_calls)), abandoned_calls: sum(daily.map(day => day.abandoned_calls)),
-      total_tickets: from === '2026-04-12' ? person ? person.id === 'employee_0' ? 2 : 0 : department ? 3 : 4 : 0,
+      total_tickets: hasTickets ? person ? person.id === 'employee_0' ? 2 : 0 : department ? 3 : 4 : 0,
       resolved_tickets: total ? person ? 7 : 34 : 0, average_answer_seconds: total ? prior ? 33 : 28 : null,
-      average_duration_seconds: total ? 183 : null, average_wait_seconds: total ? 47 : null, departments, daily,
-      ticket_processing: from === '2026-04-12' && (!person || person.id === 'employee_0')
+      average_duration_seconds: total ? 183 : null, average_wait_seconds: total ? prior ? 35 : 47 : null, departments, daily,
+      ticket_processing: hasTickets && (!person || person.id === 'employee_0')
         ? { queued: person ? 0 : department ? 1 : 2, in_progress: 1, closed: 1, average_seconds: 720 }
         : { queued: 0, in_progress: 0, closed: 0, average_seconds: null },
       by_department: departments.filter(item => !department || department === item.code).map((item, index) => ({
@@ -70,12 +73,20 @@ test('dashboard uses report totals and ticket statuses from the same response', 
   await page.goto('/analytics')
   const metrics = page.locator('.analytics-kpis')
   await expect(metrics.getByText('2 139', { exact: true })).toBeVisible()
+  const duration = metrics.locator('.v3-metric').filter({ hasText: 'Средняя длительность звонка' })
+  await expect(duration.getByText('3 мин 3 с', { exact: true })).toBeVisible()
+  const waiting = metrics.locator('.v3-metric').filter({ hasText: 'Среднее ожидание обращения' })
+  await expect(waiting.getByText('47 с', { exact: true })).toBeVisible()
+  await expect(metrics.locator('.v3-metric')).toHaveCount(6)
+  await expect(page.getByText('Ср. длительность разговора', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Ср. ожидание обращения', { exact: true })).toHaveCount(0)
   await expect(metrics.getByText('−15,2 %', { exact: true })).toHaveCount(0)
-  const table = page.getByRole('table').first()
+  const table = page.getByRole('region', { name: 'Эффективность сотрудников' }).getByRole('table')
   await expect(table.getByRole('row')).toHaveCount(5)
   const processing = page.getByRole('heading', { name: 'Обработка обращений' }).locator('..').locator('..')
   await expect(processing.getByText('12 мин 0 с')).toBeVisible()
   await expect(processing.locator('dd')).toHaveText(['4', '1', '1', '2', '12 мин 0 с'])
+  const departmentPanel = page.locator('.analytics-panel').filter({ has: page.getByRole('heading', { name: 'Нагрузка по отделам' }) })
   const chart = page.getByRole('slider', { name: 'Динамика звонков по дням' })
   await chart.focus()
   await chart.press('End')
@@ -98,7 +109,65 @@ test('dashboard uses report totals and ticket statuses from the same response', 
   await expect(processing.locator('dd')).toHaveText(['2', '1', '1', '0', '12 мин 0 с'])
   await page.getByLabel('Период', { exact: true }).selectOption('custom')
   await page.getByLabel('По', { exact: true }).fill('2026-04-17')
-  await expect(metrics.getByText('−15,2 %', { exact: true })).toBeVisible()
+  const responseTime = metrics.locator('.v3-metric').filter({ hasText: 'Среднее время ответа' })
+  await expect(responseTime.locator('.badge-success')).toContainText('−15,2 %')
+  await expect(waiting.locator('.badge-warning')).toContainText('+34,3 %')
+
+  await page.getByLabel('Сотрудник', { exact: true }).selectOption('')
+  await page.getByLabel('Отдел', { exact: true }).selectOption('')
+  await page.getByLabel('Период', { exact: true }).selectOption('30')
+  await expect(chart).toHaveAttribute('aria-valuemax', '30')
+  await expect(table).toHaveCount(0)
+  await expect(processing.locator('dd')).toHaveText(['4', '1', '1', '2', '12 мин 0 с'])
+  const departmentBounds = (await departmentPanel.boundingBox())!
+  const processingBounds = (await processing.boundingBox())!
+  const outcomes = page.getByRole('heading', { name: 'Результаты звонков' }).locator('../..')
+  const outcomeBounds = (await outcomes.boundingBox())!
+  const trendPanel = page.getByRole('heading', { name: 'Динамика звонков', exact: true }).locator('../..')
+  const trendBounds = (await trendPanel.boundingBox())!
+  expect((await chart.boundingBox())!.height).toBeGreaterThan(300)
+  expect(trendBounds.x).toBe(departmentBounds.x)
+  expect(Math.abs(trendBounds.x + trendBounds.width - outcomeBounds.x - outcomeBounds.width)).toBeLessThan(1)
+  expect(departmentBounds.y).toBeGreaterThan(trendBounds.y + trendBounds.height)
+  expect(outcomeBounds.y).toBe(departmentBounds.y)
+  expect(outcomeBounds.x).toBeGreaterThan(departmentBounds.x + departmentBounds.width)
+  expect(processingBounds.x).toBe(outcomeBounds.x)
+  expect(processingBounds.width).toBe(outcomeBounds.width)
+  expect(processingBounds.y).toBeGreaterThan(outcomeBounds.y + outcomeBounds.height)
+  const stats = processing.locator('.analytics-ticket-stat')
+  const [createdBounds, activeBounds, closedBounds] = await Promise.all([0, 1, 2].map(index => stats.nth(index).boundingBox()))
+  expect(createdBounds!.y).toBe(activeBounds!.y)
+  expect(activeBounds!.x).toBeGreaterThan(createdBounds!.x)
+  expect(closedBounds!.x).toBe(createdBounds!.x)
+  expect(closedBounds!.y).toBeGreaterThan(createdBounds!.y)
+  const donut = page.locator('.analytics-donut')
+  await expect(donut.getByText('звонков завершено')).toBeVisible()
+  await page.evaluate(() => document.fonts.ready)
+  expect(await donut.evaluate(element => {
+    const bounds = element.getBoundingClientRect()
+    const centerX = bounds.left + bounds.width / 2
+    const centerY = bounds.top + bounds.height / 2
+    const ring = element.querySelector('circle')!
+    const svg = element.querySelector('svg')!
+    const radius = (ring.r.baseVal.value - Number(ring.getAttribute('stroke-width')) / 2) * bounds.width / svg.viewBox.baseVal.width
+    return Array.from(element.querySelectorAll('.analytics-donut-total > *')).every(label => {
+      const range = document.createRange()
+      range.selectNodeContents(label)
+      return Array.from(range.getClientRects()).every(rect =>
+        Math.max(...[rect.left, rect.right].flatMap(x => [rect.top, rect.bottom].map(y => Math.hypot(x - centerX, y - centerY)))) <= radius,
+      )
+    })
+  })).toBe(true)
+  const bar = page.locator('.analytics-outcome-bar').first()
+  const track = (await bar.boundingBox())!
+  const fill = (await bar.locator('span').boundingBox())!
+  expect(fill.height).toBe(track.height)
+  expect(fill.width / track.width).toBeCloseTo(.59, 2)
+  await expect(bar.locator('span')).toHaveCSS('border-top-right-radius', '3px')
+  if (process.env.IRIS_ANALYTICS_SCREENSHOTS) {
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.screenshot({ path: process.env.IRIS_ANALYTICS_SCREENSHOTS + '/synthetic-30-days.png', fullPage: true })
+  }
   expect(errors).toEqual([])
 })
 
@@ -106,6 +175,13 @@ test('one call, empty periods and narrow viewports stay readable', async ({ page
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/analytics')
   await expect(page.locator('.analytics-employee-table tbody tr')).toHaveCount(4)
+  const operations = page.locator('.analytics-operations-grid')
+  const [departmentBounds, summaryBounds] = await Promise.all([
+    operations.locator(':scope > .analytics-panel').boundingBox(),
+    operations.locator('.analytics-operations-summary').boundingBox(),
+  ])
+  expect(summaryBounds!.x).toBe(departmentBounds!.x)
+  expect(summaryBounds!.y).toBeGreaterThan(departmentBounds!.y + departmentBounds!.height)
   const period = page.getByLabel('Период', { exact: true })
   if (process.env.IRIS_ANALYTICS_SCREENSHOTS) {
     await page.evaluate(() => document.fonts.ready)
@@ -124,6 +200,8 @@ test('one call, empty periods and narrow viewports stay readable', async ({ page
   await page.getByLabel('С', { exact: true }).fill('2026-01-01')
   await page.getByLabel('По', { exact: true }).fill('2026-01-07')
   await expect(page.getByText('За выбранный период звонков нет')).toBeVisible()
+  await expect(page.locator('.analytics-kpis .v3-metric').filter({ hasText: 'Средняя длительность звонка' }).getByText('—', { exact: true })).toBeVisible()
+  await expect(page.locator('.analytics-kpis .v3-metric').filter({ hasText: 'Среднее ожидание обращения' }).getByText('—', { exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Результаты звонков' })).toBeVisible()
   await page.getByLabel('С', { exact: true }).fill('2026-01-08')
   await expect(page.getByText('Укажите корректный период от 1 до 366 дней с окончанием не позднее сегодня')).toBeVisible()

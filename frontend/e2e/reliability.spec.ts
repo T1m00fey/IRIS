@@ -14,7 +14,7 @@ test('operator sees offline and polling states and recovers the live stream', as
   const isEvents = (url: URL) => url.pathname === '/api/v1/operator/events'
   await page.route(isEvents, route => route.abort('connectionreset'))
   await context.setOffline(false)
-  await expect(status).toHaveText('Резервное обновление')
+  await expect(status).toHaveText('Данные обновляются с задержкой')
   const snapshot = page.waitForResponse(response => response.url().endsWith('/api/v1/operator/workspace') && response.ok())
   await snapshot
 

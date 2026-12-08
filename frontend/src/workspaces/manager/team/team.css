@@ -47,7 +47,6 @@
 .team-row-popover { position: fixed; inset: auto; margin: 0; padding: 4px; }
 .team-row-popover:popover-open { display: grid; }
 .team-row-popover .button { justify-content: flex-start; }
-.team-directory .pagination { padding-top: 12px; }
 .team-roles { display: grid; gap: 12px; }
 .team-roles > div { padding: 13px; border: 1px solid var(--border); border-radius: var(--control-radius); }
 .team-roles dt { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 650; }

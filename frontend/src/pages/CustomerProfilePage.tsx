@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, ChevronDown, CreditCard, FileText, Phone } from 'lucide-react'
+import { ArrowLeft, ChevronDown, CreditCard, Phone } from 'lucide-react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { api, ApiError } from '../api/client'
 import { PageState } from '../components/PageState'
+import { Pagination } from '../components/Pagination'
 import { StatusBadge } from '../components/StatusBadge'
 import { Button } from '../components/ui/button'
-import { CrmBadge, CrmPagination, CrmState, customerStatuses, formatMoney, initials, paymentStatuses, serviceStatuses } from '../features/crm/CrmElements'
+import { CrmBadge, CrmState, customerStatuses, formatMoney, initials, paymentStatuses, serviceStatuses } from '../features/crm/CrmElements'
 import { CustomerNotes } from '../features/crm/CustomerNotes'
 import { CustomerOverview } from '../features/crm/CustomerOverview'
 import { useCustomerHistory } from '../features/crm/useCustomerHistory'
@@ -112,7 +113,6 @@ export function CustomerProfilePage({ customerId: selectedId }: { customerId?: s
               <ChevronDown size={15} aria-hidden="true" />
             </label>
           )}
-          <Button asChild><Link to={tabHref('notes')} state={state} preventScrollReset><FileText size={16} aria-hidden="true" />Открыть заметки</Link></Button>
         </div>
         <nav className="crm-tabs" aria-label="Разделы карточки клиента">
           {(Object.entries(tabs) as [Tab, string][]).map(([key, label]) => (
@@ -195,7 +195,10 @@ function CustomerHistory({ kind, customerId, accountNumber, offset, onPageChange
 
   return (
     <section className="panel crm-section crm-table-section" aria-labelledby="crm-history-heading" aria-busy={history.isFetching}>
-      <h2 id="crm-history-heading">{tabs[kind]} {accountNumber && <span className="muted">· {accountNumber}</span>}</h2>
+      <header className="crm-history-header">
+        <h2 id="crm-history-heading">{tabs[kind]} {accountNumber && <span className="muted">· {accountNumber}</span>}</h2>
+        {!history.isError && !!history.data?.items.length && <Pagination {...history.data} setOffset={onPageChange} />}
+      </header>
       {history.isPending && <CrmState title="Загрузка истории…" />}
       {history.isError && (
         <CrmState title="Не удалось загрузить историю" description={history.error.message} error>
@@ -204,15 +207,12 @@ function CustomerHistory({ kind, customerId, accountNumber, offset, onPageChange
       )}
       {!history.isError && history.data && (
         history.data.items.length ? (
-          <>
-            <div className="table-scroll" tabIndex={0} role="region" aria-label={tabs[kind]}><table className="data-table crm-history-table">
-              <thead><tr><th scope="col">{kind === 'calls' ? 'Звонок' : 'Обращение'}</th><th scope="col">Дата</th>
-                <th scope="col">Отдел</th><th scope="col">Статус</th>
-                {kind === 'calls' && <th scope="col">Длительность</th>}</tr></thead>
-              <tbody>{history.data.items.map((item) => <HistoryRow key={item.id} item={item} />)}</tbody>
-            </table></div>
-            <CrmPagination {...history.data} onChange={onPageChange} />
-          </>
+          <div className="table-scroll" tabIndex={0} role="region" aria-label={tabs[kind]}><table className="data-table crm-history-table">
+            <thead><tr><th scope="col">{kind === 'calls' ? 'Звонок' : 'Обращение'}</th><th scope="col">Дата</th>
+              <th scope="col">Отдел</th><th scope="col">Статус</th>
+              {kind === 'calls' && <th scope="col">Длительность</th>}</tr></thead>
+            <tbody>{history.data.items.map((item) => <HistoryRow key={item.id} item={item} />)}</tbody>
+          </table></div>
         ) : (
           <CrmState title={offset ? 'На этой странице нет записей' : kind === 'calls' ? 'Звонков пока нет' : 'Обращений пока нет'}>
             {offset > 0 && <Button onClick={() => onPageChange(0)}>К первой странице</Button>}

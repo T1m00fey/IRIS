@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { expect, test, type BrowserContext } from '@playwright/test'
 
 type Role = 'manager' | 'operator'
 const preferences = '/api/v1/auth/preferences'
@@ -10,27 +10,33 @@ async function login(context: BrowserContext, role: Role) {
   expect(response.ok()).toBeTruthy()
 }
 
-function section(page: Page, name: string) {
-  return page.getByRole('navigation', { name: 'Разделы настроек' }).getByRole('button', { name, exact: true })
-}
-
 test('operator settings persist, apply to the workspace and report failed saves', async ({ page, context }) => {
   await login(context, 'operator')
-  const initial = await (await context.request.get(preferences)).json() as { summary_expanded: boolean; density: string }
+  const initial = await (await context.request.get(preferences)).json() as { summary_expanded: boolean; sidebar_collapsed: boolean }
   try {
     await page.goto('/settings')
-    const summary = page.getByRole('switch', { name: 'Показывать сводку ИИ' })
+    const main = page.getByRole('main')
+    for (const name of ['Рабочее место', 'Аудиоустройства', 'Уведомления', 'Аккаунт']) {
+      await expect(main.getByRole('region', { name, exact: true })).toBeVisible()
+    }
+    await expect(main.getByRole('heading', { name: 'Рабочий профиль' })).toBeVisible()
+    await expect(main.getByRole('region', { name: 'Аккаунт' })).toContainText('Имя пользователя')
+    await expect(main.getByRole('heading', { name: 'Права доступа', exact: true })).toHaveCount(0)
+    await expect(main.getByRole('heading', { name: 'Компания', exact: true })).toHaveCount(0)
+    await expect(main.getByRole('heading', { name: 'Оформление', exact: true })).toHaveCount(0)
+    await expect(main.getByText(/Браузерные и звуковые оповещения пока недоступны/)).toBeVisible()
+    await expect(main.getByRole('switch', { name: 'Звуковые уведомления' })).toBeVisible()
+    const header = page.getByRole('banner')
+    const toggle = header.getByRole('button', { name: initial.sidebar_collapsed ? 'Развернуть меню' : 'Свернуть меню' })
+    await toggle.click()
+    await expect(header.getByRole('button', { name: initial.sidebar_collapsed ? 'Свернуть меню' : 'Развернуть меню' })).toBeVisible()
+    await expect(page.locator('.sidebar .sidebar-toggle')).toHaveCount(0)
+    const summary = page.getByRole('switch', { name: 'Раскрывать сводку ИИ' })
     await expect(summary).toHaveAttribute('aria-checked', String(initial.summary_expanded))
     await summary.click()
     await expect(page.getByText('Настройки сохранены', { exact: true })).toBeVisible()
     await page.reload()
     await expect(summary).toHaveAttribute('aria-checked', String(!initial.summary_expanded))
-
-    const density = initial.density === 'compact' ? 'comfortable' : 'compact'
-    await page.getByRole('combobox', { name: 'Плотность интерфейса' }).selectOption(density)
-    await expect(page.getByText('Настройки сохранены', { exact: true })).toBeVisible()
-    expect((await (await context.request.get(preferences)).json()).density).toBe(density)
-    await expect(page.locator('.v3-shell')).toHaveClass(density === 'compact' ? /density-compact/ : /^(?!.*density-compact)/)
 
     await page.route('**' + preferences, route => route.request().method() === 'PATCH'
       ? route.fulfill({ status: 503, json: { detail: 'Сервер временно недоступен' } }) : route.continue())
@@ -38,18 +44,6 @@ test('operator settings persist, apply to the workspace and report failed saves'
     await expect(page.getByRole('alert')).toContainText('Сервер временно недоступен')
     await expect(page.getByText('Настройки сохранены', { exact: true })).toHaveCount(0)
     await expect(summary).toHaveAttribute('aria-checked', String(!initial.summary_expanded))
-    await expect(section(page, 'Компания')).toHaveCount(0)
-
-    await section(page, 'Аккаунт').click()
-    await expect(page.getByRole('link', { name: 'Открыть мой профиль' })).toHaveAttribute('href', '/profile')
-    await section(page, 'Оформление').click()
-    await expect(page.getByText('Светлая', { exact: true })).toBeVisible()
-    await expect(page.getByText(/Масштаб страницы меняется средствами браузера/)).toBeVisible()
-    await section(page, 'Уведомления').click()
-    for (const title of ['Входящие звонки', 'Новые назначения', 'Важные инциденты']) {
-      await expect(page.getByText(title, { exact: true })).toBeVisible()
-      await expect(page.getByRole('switch', { name: title })).toHaveCount(0)
-    }
   } finally {
     expect((await context.request.patch(preferences, { data: initial })).ok()).toBeTruthy()
   }
@@ -62,16 +56,24 @@ test('manager sees business settings and saves only personal preferences', async
   try {
     await login(operator, 'operator')
     const operatorSettings = await (await operator.request.get(preferences)).json()
+    await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/settings')
-    await expect(page.getByRole('heading', { name: 'Компания', exact: true })).toBeVisible()
-    await expect(page.getByRole('link', { name: 'Открыть контакт-центр' })).toHaveAttribute('href', '/manager/contact-center')
-    await expect(page.getByRole('link', { name: 'Открыть очереди' })).toHaveAttribute('href', '/queues')
-    await expect(section(page, 'Аудиоустройства')).toHaveCount(0)
-    await section(page, 'Разрешения').click()
-    await expect(page.getByText('Изменение ролей недоступно')).toBeVisible()
-    await section(page, 'Личные настройки').click()
-    await expect(page.getByRole('combobox', { name: 'Плотность интерфейса' })).toBeVisible()
-    await section(page, 'Уведомления').click()
+    const main = page.getByRole('main')
+    for (const name of ['Компания', 'Контакт-центр', 'Очереди и регламенты', 'Уведомления', 'Аккаунт']) {
+      await expect(main.getByRole('region', { name, exact: true })).toBeVisible()
+    }
+    await expect(main.getByRole('navigation', { name: 'Разделы настроек' })).toHaveCount(0)
+    await expect(main.getByRole('heading', { name: 'Оформление', exact: true })).toHaveCount(0)
+    await expect(main.getByRole('heading', { name: 'Аудиоустройства', exact: true })).toHaveCount(0)
+    await expect(main.getByRole('link', { name: 'Открыть контакт-центр' })).toHaveAttribute('href', '/manager/contact-center')
+    await expect(main.getByRole('link', { name: 'Открыть очередь обращений' })).toHaveAttribute('href', '/tickets?status=queued&sort=queue')
+    await expect(main.getByRole('heading', { name: 'Права доступа', exact: true })).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    const company = await main.getByRole('region', { name: 'Компания', exact: true }).boundingBox()
+    const notifications = await main.getByRole('region', { name: 'Уведомления', exact: true }).boundingBox()
+    expect(company!.x).toBe(notifications!.x)
+    expect(company!.width).toBe(notifications!.width)
+    expect(notifications!.y).toBeGreaterThan(company!.y + company!.height)
     const sound = page.getByRole('switch', { name: 'Звуковые уведомления' })
     await sound.click()
     await expect(page.getByText('Настройки сохранены', { exact: true })).toBeVisible()

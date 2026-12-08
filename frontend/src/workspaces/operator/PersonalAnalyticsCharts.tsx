@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useRef } from 'react'
 import {
-  ArcElement, BarController, BarElement, CategoryScale, Chart, DoughnutController,
+  ArcElement, CategoryScale, Chart, DoughnutController, LineController, LineElement, PointElement,
   LinearScale, Tooltip,
 } from 'chart.js'
 import { formatNumber } from '../../lib/format'
 import type { PersonalAnalytics } from './data'
 import styles from './PersonalAnalytics.module.css'
 
-Chart.register(ArcElement, BarController, BarElement, CategoryScale, DoughnutController, LinearScale, Tooltip)
+Chart.register(ArcElement, CategoryScale, DoughnutController, LineController, LineElement, LinearScale, PointElement, Tooltip)
 
 type Activity = PersonalAnalytics['daily'][number]
 export type Outcome = { label: string; count: number; color: string }
 
 const axisDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 1 })
 const fullDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'long', timeZone: 'UTC' })
 
 function chartTheme(canvas: HTMLCanvasElement) {
@@ -37,31 +38,31 @@ function activityBuckets(days: Activity[]) {
       tickets: group.reduce((sum, day) => sum + day.resolved_tickets, 0),
     })
   }
-  return { buckets, groupSize }
+  return buckets
 }
 
 export function ActivityChart({ days }: { days: Activity[] }) {
   const canvas = useRef<HTMLCanvasElement>(null)
-  const { buckets, groupSize } = useMemo(() => activityBuckets(days), [days])
+  const buckets = useMemo(() => activityBuckets(days), [days])
   useEffect(() => {
     const element = canvas.current
     if (!element) return
     const { font, token } = chartTheme(element)
     const muted = token('--muted-foreground')
     const chart = new Chart(element, {
-      type: 'bar',
+      type: 'line',
       data: {
         labels: buckets.map(bucket => bucket.label),
         datasets: [
-          { label: 'Принятые звонки', data: buckets.map(bucket => bucket.calls), backgroundColor: token('--primary') },
-          { label: 'Решённые обращения', data: buckets.map(bucket => bucket.tickets), backgroundColor: token('--success') },
+          { label: 'Принятые звонки', data: buckets.map(bucket => bucket.calls), backgroundColor: token('--primary'), borderColor: token('--primary') },
+          { label: 'Решённые обращения', data: buckets.map(bucket => bucket.tickets), backgroundColor: token('--success'), borderColor: token('--success'), borderDash: [5, 4] },
         ],
       },
       options: {
         animation: false,
         maintainAspectRatio: false,
         locale: 'ru-RU',
-        datasets: { bar: { maxBarThickness: 18, borderRadius: 3 } },
+        datasets: { line: { cubicInterpolationMode: 'monotone', borderWidth: 2, pointRadius: buckets.length <= 14 ? 3 : 0 } },
         interaction: { mode: 'index', intersect: false, axis: 'x' },
         plugins: { tooltip: { callbacks: { title: points => buckets[points[0].dataIndex].period } } },
         scales: {
@@ -93,17 +94,6 @@ export function ActivityChart({ days }: { days: Activity[] }) {
     <div className={styles.plot}>
       <canvas ref={canvas} role="img" aria-label="Динамика принятых звонков и решённых обращений" />
     </div>
-    <details className={styles.chartData}>
-      <summary>{groupSize === 1 ? 'Данные по дням' : 'Данные по периодам'}</summary>
-      <div className="table-scroll" role="region" aria-label="Данные графика" tabIndex={0}>
-        <table className="data-table">
-          <thead><tr><th scope="col">Дата</th><th scope="col">Звонки</th><th scope="col">Обращения</th></tr></thead>
-          <tbody>{buckets.map(bucket => <tr key={bucket.period}>
-            <th scope="row">{bucket.period}</th><td>{formatNumber(bucket.calls)}</td><td>{formatNumber(bucket.tickets)}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
-    </details>
   </>
 }
 
@@ -132,14 +122,14 @@ export function OutcomeChart({ outcomes }: { outcomes: Outcome[] }) {
   }, [outcomes])
 
   return <div className={styles.outcomeBody}>
-    {total >= 2 && <div className={styles.donut} aria-hidden="true">
+    {total > 0 && <div className={styles.donut} aria-hidden="true">
       <canvas ref={canvas} />
       <div className={styles.donutTotal}><strong>{formatNumber(total)}</strong><span>звонков</span></div>
     </div>}
     <ul className={styles.outcomes + ' work-items'}>
-      {outcomes.map(item => <li key={item.label}>
+      {outcomes.filter(item => item.count > 0).map(item => <li key={item.label}>
         <span><i style={{ background: 'var(' + item.color + ')' }} aria-hidden="true" />{item.label}</span>
-        <strong>{formatNumber(item.count)}</strong>
+        <strong>{formatNumber(item.count)} · {percent.format(item.count / total)}</strong>
       </li>)}
     </ul>
   </div>
