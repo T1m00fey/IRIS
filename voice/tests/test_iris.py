@@ -724,6 +724,12 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             'description': 'Вы сообщили, что интернет пропал на всех устройствах.',
         })
         call.last_issue = 'Интернет пропал на всех устройствах'
+        call.recent_dialog.extend([
+            ('customer', 'В прошлом звонке горел зелёный индикатор.'),
+            ('customer', call.last_issue),
+            ('assistant', 'Какой индикатор горит сейчас?'),
+            ('customer', 'ЛОС красный, с утра.'),
+        ])
         transcript = asyncio.get_running_loop().create_future()
         transcript.set_result('Переведи меня на оператора')
         call.epoch = 1
@@ -731,7 +737,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(call.connect_operator)
         self.assertEqual(call.awaiting_summary, (1, 1))
         draft = call.context.request.await_args.kwargs
-        self.assertEqual(draft['description'], 'Интернет пропал на всех устройствах.')
+        self.assertEqual(draft['description'], 'Интернет пропал на всех устройствах. ЛОС красный, с утра.')
         self.assertEqual(draft['spoken_description'], 'Вы сообщили, что интернет пропал на всех устройствах.')
         prompt = call.send_ws.await_args_list[0].args[0]['item']['content'][0]['text']
         self.assertIn(HANDOFF_QUESTION, prompt)

@@ -9,7 +9,7 @@ from aiohttp import WSMsgType
 
 from call_context import HANDOFF_QUESTION
 from db_backend import consent_words, is_affirmative
-from realtime_bridge import Call, requests_operator
+from realtime_bridge import Call, MAX_TOOL_ROUNDS, asks_handoff_status, requests_operator
 
 
 class HandoffDialogueTests(unittest.IsolatedAsyncioTestCase):
@@ -103,6 +103,64 @@ class HandoffDialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Передать обращение специалисту?',
                       self.call.send_ws.await_args_list[-2].args[0]['item']['content'][0]['text'])
         self.assertFalse(self.call.outbuf)
+
+    async def test_confirmed_ticket_is_saved_even_when_the_model_requests_an_unrelated_read(self):
+        self.call.context.version = 1
+        self.call.context.prompt_epoch = self.call.epoch
+        self.call.confirm_ticket = AsyncMock(return_value={'status': 'saved'})
+        self.call.context.run_tool = AsyncMock(return_value={'status': 'account_unavailable'})
+        self.call.announce_transfer = AsyncMock()
+        tool = {'type': 'function_call', 'name': 'get_customer_details', 'call_id': 'details'}
+
+        await self.response_turn('Да, передавайте.', 'Сначала проверю данные договора.', tool=tool)
+
+        self.call.confirm_ticket.assert_awaited_once_with(
+            {'name': 'confirm_ticket', 'call_id': 'consent:speech'}, 1, 'speech', 'Да, передавайте.',
+        )
+        self.call.announce_transfer.assert_awaited_once_with(1, {'status': 'saved'})
+        self.call.context.run_tool.assert_not_awaited()
+        self.assertFalse(self.call.outbuf)
+
+    async def test_declining_handoff_and_asking_for_balance_does_not_reopen_consent(self):
+        self.call.context.version = 1
+        self.call.context.prompt_epoch = self.call.epoch
+        self.call.connect_operator = True
+        self.call.context.run_tool = AsyncMock(return_value={'status': 'found', 'data': {'balance_rub': 50}})
+        tool = {'type': 'function_call', 'name': 'get_balance', 'call_id': 'balance'}
+
+        await self.response_turn('Нет, скажите лучше, какой у меня баланс.', '', tool=tool, late_transcription=True)
+        await self.call.finish_tools([{'name': 'prepare_ticket', 'call_id': 'redraft'}], 1, 'speech', self.call.transcript)
+
+        self.assertTrue(self.call.turn_consent_declined)
+        self.assertFalse(self.call.connect_operator)
+        self.call.context.run_tool.assert_awaited_once()
+        self.assertEqual(self.call.context.run_tool.await_args.args[0], tool)
+        output = self.call.send_ws.await_args_list[-2].args[0]['item']['output']
+        self.assertEqual(json.loads(output), {'status': 'confirmation_declined'})
+
+    async def test_tool_limit_gives_the_caller_a_voice_response_without_more_tools(self):
+        self.call.tool_rounds = MAX_TOOL_ROUNDS
+        self.call.context.run_tool = AsyncMock(return_value={'status': 'account_unavailable'})
+        tool = {'name': 'get_balance', 'call_id': 'balance'}
+
+        await self.call.finish_tools([tool], self.call.epoch, 'speech', None)
+
+        self.call.context.run_tool.assert_awaited_once()
+        self.call.send_ws.assert_awaited_with({'type': 'response.create', 'response': {'tool_choice': 'none'}})
+        self.call.tool_rounds += 1
+        await self.call.finish_tools([{**tool, 'call_id': 'unexpected'}], self.call.epoch, 'speech', None)
+        self.call.context.run_tool.assert_awaited_once()
+        self.assertEqual(json.loads(self.call.send_ws.await_args.args[0]['item']['output']),
+                         {'status': 'tool_limit_reached'})
+
+    def test_current_transfer_question_is_distinguished_from_past_tickets(self):
+        for text in ('Вы меня уже соединили?', 'Соединили меня?', 'Какому оператору передали обращение?'):
+            with self.subTest(text=text):
+                self.assertTrue(asks_handoff_status(consent_words(text)))
+        for text in ('Вчера оператор сохранил заявку?', 'В прошлый раз вы передали заявку?',
+                     'В прошлый звонок меня уже соединили?', 'Меня подключили к интернету?'):
+            with self.subTest(text=text):
+                self.assertFalse(asks_handoff_status(consent_words(text)))
 
     def test_colloquial_operator_requests_and_consent(self):
         for text in ('Соедините, пожалуйста, со специалистом', 'Можно в отдел продаж', 'Оператора, пожалуйста',

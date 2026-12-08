@@ -53,6 +53,7 @@ REALTIME_URL = (
 MAX_PLAYBACK_BYTES = AST_RATE * 30
 YANDEX_CONNECT_TIMEOUT = 10
 YANDEX_RECONNECT_ATTEMPTS = 2
+MAX_TOOL_ROUNDS = 8
 YANDEX_CONNECTION_ERRORS = (ClientConnectionError, ConnectionError, TimeoutError)
 TRANSFER_MESSAGES = {
     "saved": "Обращение сохранено.",
@@ -77,6 +78,7 @@ CANCEL_REQUEST = re.compile(
     r"перевед\w*|переда\w*|созда\w*|оформ\w*)\b"
 )
 CONSENT_DECLINE = re.compile(r"(?:нет(?: спасибо| не надо| не нужно)?|не надо|не нужно|не согласен|не согласна)")
+CONSENT_DECLINE_WITH_FOLLOW_UP = re.compile(r"^\s*(?:нет|не надо|не нужно|не соглас(?:ен|на))\s*[,.;!—]", re.IGNORECASE)
 HANDOFF_CLAIM = re.compile(
     r"\b(?:передал[аи]?|перевел[аи]?|соединил[аи]?|переключил[аи]?|направил[аи]?|отправил[аи]?|"
     r"переведен[аы]?|соединен[аы]?)\b.{0,100}\b(?:оператор\w*|специалист\w*|техподдерж\w*|отдел\w*|очеред\w*)\b"
@@ -89,6 +91,10 @@ HANDOFF_STATUS_REQUEST = re.compile(
     r"отправлен[аы]?|сохранен[аы]?)\b"
 )
 HANDOFF_STATUS_SUBJECT = re.compile(r"\b(?:оператор\w*|отдел\w*|специалист\w*|заявк\w*|обращени\w*)\b")
+CONNECTION_STATUS_REQUEST = re.compile(
+    r"\b(?:(?:меня|нас) (?:уже )?(?:соединил[аи]?|перевел[аи]?)|(?:соединил[аи]?|перевел[аи]?) (?:уже )?(?:меня|нас))\b"
+)
+PREVIOUS_HANDOFF = re.compile(r"\b(?:вчера|позавчера|(?:в )?прошл\w* (?:раз|звонок\w*)|прошл\w* (?:заявк\w*|обращени\w*))\b")
 HANDOFF_OFFER = re.compile(
     r"\b(?:могу(?: ли я)? |хотите(?: чтобы я)? |мне |можно )?"
     r"(?:соединить|переключить|перевести) (?:вас )?(?:со? |на |к )?" + OPERATOR_DESTINATION + r"\b"
@@ -96,6 +102,7 @@ HANDOFF_OFFER = re.compile(
 TICKET_OFFER = re.compile(r"\b(?:могу|хотите(?: чтобы я)?|давайте) (?:подготовить|оформить|создать) (?:обращение|заявку)\b")
 ISSUE = re.compile(r"\b(?:интернет\w*|вай фай|wi fi|роутер\w*|жалоб\w*|подключени\w*|тариф\w*|"
                    r"оплат\w*|платеж\w*|баланс\w*|задолженност\w*)\b")
+TECHNICAL_DETAIL = re.compile(r"\b(?:индикатор\w*|лос|пон|los|pon|кабел\w*|на всех устройствах|перезагруз\w*)\b")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -112,7 +119,9 @@ def requests_operator(words):
 
 
 def asks_handoff_status(words):
-    return bool(HANDOFF_STATUS_REQUEST.search(words) and HANDOFF_STATUS_SUBJECT.search(words))
+    return (not PREVIOUS_HANDOFF.search(words)
+            and bool(CONNECTION_STATUS_REQUEST.search(words)
+                     or (HANDOFF_STATUS_REQUEST.search(words) and HANDOFF_STATUS_SUBJECT.search(words))))
 
 
 @lru_cache(maxsize=5)
@@ -647,7 +656,9 @@ class Call:
                     words = consent_words(text)
                     cancelled = bool(CANCEL_REQUEST.search(words))
                     consent_reply = self.consent_prompt_matches(self.epoch)
-                    self.turn_consent_declined = cancelled or (consent_reply and bool(CONSENT_DECLINE.fullmatch(words)))
+                    self.turn_consent_declined = cancelled or (consent_reply and bool(
+                        CONSENT_DECLINE.fullmatch(words) or CONSENT_DECLINE_WITH_FOLLOW_UP.match(text)
+                    ))
                     unprompted_agreement = is_affirmative(text) and not consent_reply and self.context.version is None
                     if unprompted_agreement:
                         if self.recent_dialog:
@@ -794,12 +805,8 @@ class Call:
                 return
         elif not is_summary and not handoff_message:
             words = consent_words(text)
-            transcript = self.transcript
-            handoff_consent = (self.connect_operator and self.consent_prompt_matches(self.epoch)
-                               and transcript is not None and transcript.done() and not transcript.cancelled()
-                               and is_affirmative(transcript.result()))
             handoff_turn = (self.turn_operator_request or self.turn_ticket_offer_accepted
-                            or self.turn_handoff_status_request or handoff_consent)
+                            or self.turn_handoff_status_request or self.confirmed_ticket_turn())
             handoff_claim = (HANDOFF_CLAIM.search(words) or SHORT_HANDOFF_CLAIM.fullmatch(words)
                              or (not self.context.saved and re.search(r"\b(?:обращение|заявка) (?:уже )?сохранен[ао]\b", words)))
             if handoff_turn or (handoff_claim and self.played_bytes == 0):
@@ -891,7 +898,20 @@ class Call:
             description = summary = "Абонент согласился оформить обращение."
         else:
             return
-        description = description.strip()[:280].rstrip(" .,!?") + "."
+        if category == "connection_check" and department == "technical_support" and description == self.last_issue:
+            issue = safe_transcript(self.last_issue)[:360]
+            history = list(self.recent_dialog)
+            anchor = next((index for index in range(len(history) - 1, -1, -1)
+                           if history[index] == ("customer", issue)), None)
+            if anchor is not None:
+                details = []
+                for speaker, utterance in history[anchor + 1:]:
+                    words = consent_words(utterance)
+                    if (speaker == "customer" and TECHNICAL_DETAIL.search(words)
+                            and not requests_operator(words) and utterance != issue):
+                        details.append(utterance.rstrip(" .,!?"))
+                description = ". ".join([issue.rstrip(" .,!?"), *dict.fromkeys(details)])
+        description = safe_transcript(description)[:599].rstrip(" .,!?") + "."
         draft = await self.context.handle_tool("prepare_ticket", {
             "department": department, "category": category,
             "description": description, "spoken_description": summary,
@@ -939,6 +959,12 @@ class Call:
 
     def consent_prompt_matches(self, epoch):
         return self.context.prompt_epoch == epoch - 1 or (self.prompt_task is not None and not self.prompt_task.done())
+
+    def confirmed_ticket_turn(self):
+        transcript = self.transcript
+        return (self.context.version is not None and not self.context.saved and self.consent_prompt_matches(self.epoch)
+                and transcript is not None and transcript.done() and not transcript.cancelled()
+                and is_affirmative(transcript.result()))
 
     def play_handoff_clip(self, name, text, epoch):
         if not self.use_handoff_clips:
@@ -999,9 +1025,9 @@ class Call:
         handoff_result = None
         consent_result = None
         transcript = ""
-        live_consent = (self.connect_operator and self.context.version is not None and not self.context.saved
-                        and self.consent_prompt_matches(epoch))
-        if transcription is not None and (live_consent or any(
+        consent_reply = (self.context.version is not None and not self.context.saved
+                         and self.consent_prompt_matches(epoch))
+        if transcription is not None and (consent_reply or any(
                 item.get("name") in ("prepare_ticket", "confirm_ticket", "transfer_to_department") for item in items)):
             try:
                 transcript = await asyncio.wait_for(asyncio.shield(transcription), timeout=3)
@@ -1011,7 +1037,7 @@ class Call:
                 if transcription.cancelled():
                     return
                 raise
-        if live_consent and is_affirmative(transcript):
+        if consent_reply and is_affirmative(transcript):
             item = {"name": "confirm_ticket", "call_id": f"consent:{user_item_id}"}
             consent_result = await self.confirm_ticket(item, epoch, user_item_id, transcript)
             if consent_result["status"] != "confirmation_required":
@@ -1026,6 +1052,10 @@ class Call:
                 result = {"status": "confirmation_declined"}
             elif consent_result is not None and name in ("confirm_ticket", "prepare_ticket", "transfer_to_department"):
                 result = handoff_result if name == "transfer_to_department" and handoff_result else consent_result
+            elif consent_result is not None and handoff_result is not None:
+                result = {"status": "consent_processed"}
+            elif self.tool_rounds > MAX_TOOL_ROUNDS:
+                result = {"status": "tool_limit_reached"}
             elif name == "confirm_ticket":
                 result = await self.confirm_ticket(item, epoch, user_item_id, transcript)
                 if result["status"] != "confirmation_required":
@@ -1059,9 +1089,6 @@ class Call:
             if self.turn_handoff_status_request:
                 await self.announce_handoff_status(epoch)
                 return
-            if self.tool_rounds >= 8:
-                log.warning("IRIS WAITING FOR NEW INPUT AFTER TOOL LIMIT")
-                return
             if handoff_result:
                 await self.announce_transfer(epoch, handoff_result)
                 return
@@ -1069,6 +1096,16 @@ class Call:
                 await self.voice_ticket_summary(epoch)
             elif (self.turn_operator_request or self.turn_ticket_offer_accepted) and transcription is not None:
                 await self.complete_ticket_turn(epoch, user_item_id, transcription)
+            elif self.tool_rounds == MAX_TOOL_ROUNDS:
+                log.warning("IRIS replying after reaching the tool limit")
+                await self.set_spoken_instruction(
+                    "Ответь обычной голосовой репликой по уже полученным фактам. Если проверка не завершилась, "
+                    "коротко скажи об этом и предложи помощь специалиста. Дождись ответа клиента."
+                )
+                if epoch == self.epoch and not self.closed:
+                    await self.send_ws({"type": "response.create", "response": {"tool_choice": "none"}})
+            elif self.tool_rounds > MAX_TOOL_ROUNDS:
+                log.warning("IRIS received a tool call in the final response")
             else:
                 await self.send_ws({"type": "response.create"})
 
@@ -1362,6 +1399,7 @@ class Call:
             or self.turn_operator_request
             or self.turn_ticket_offer_accepted
             or self.turn_handoff_status_request
+            or self.confirmed_ticket_turn()
             or (self.connect_operator and self.context.version is not None and not self.context.saved)
             or (self.transcript is not None and not self.transcript.done())
         )
