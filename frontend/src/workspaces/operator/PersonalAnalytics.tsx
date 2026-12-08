@@ -3,11 +3,9 @@ import { Clock3, Headset, PhoneIncoming, TicketCheck, type LucideIcon } from 'lu
 import { Link } from 'react-router'
 import { PageHeading } from '../../components/PageHeading'
 import { PageState } from '../../components/PageState'
-import { Button } from '../../components/ui/button'
 import { outcomes as callOutcomes } from '../../features/operations/labels'
 import { formatDate, formatDuration, formatNumber } from '../../lib/format'
-import type { Call, Ticket } from '../../types/operations'
-import { moscowDay, useOperatorWorkspace, usePersonalAnalytics, type PersonalAnalytics } from './data'
+import { moscowDay, useMoscowDay, usePersonalAnalytics, type PersonalAnalytics } from './data'
 import type { Outcome } from './PersonalAnalyticsCharts'
 import styles from './PersonalAnalytics.module.css'
 
@@ -50,60 +48,47 @@ function Activity({ days }: { days: PersonalAnalytics['daily'] }) {
   </section>
 }
 
-function Results({ calls, closedCallIds, limited }: { calls: Call[]; closedCallIds: Set<string>; limited: boolean }) {
-  const open = calls.filter(call => !closedCallIds.has(call.id))
+function Results({ values }: { values: PersonalAnalytics['outcomes'] }) {
+  const counts = new Map(values.map(row => [row.outcome, row.count]))
   const groups: Outcome[] = [
-    { label: 'Решено', count: calls.length - open.length, color: '--primary' },
-    { label: 'Создано обращение', count: open.filter(call => call.outcome === 'ticket_created').length, color: '--success' },
-    { label: 'Требуется дальнейшая работа', count: open.filter(call => call.outcome === 'unresolved' || call.outcome === 'no_confirmation').length, color: '--warning' },
+    { label: 'Решено', count: counts.get('resolved') ?? 0, color: '--primary' },
+    { label: 'Создано обращение', count: counts.get('ticket_created') ?? 0, color: '--success' },
+    { label: 'Требуется дальнейшая работа', count: (counts.get('unresolved') ?? 0) + (counts.get('no_confirmation') ?? 0), color: '--warning' },
+    { label: 'Консультация', count: counts.get('answered') ?? 0, color: '--muted-foreground' },
+    { label: 'Без указанного результата', count: counts.get('unknown') ?? 0, color: '--foreground' },
   ]
-  const consultations = open.filter(call => call.outcome === 'answered').length
-  const unknown = open.filter(call => call.outcome === 'unknown').length
-  if (consultations) groups.push({ label: 'Консультация', count: consultations, color: '--muted-foreground' })
-  if (unknown) groups.push({ label: 'Без указанного результата', count: unknown, color: '--foreground' })
   return <section className="panel content-panel" aria-labelledby="personal-outcomes">
     <h2 id="personal-outcomes">Результаты обслуживания</h2>
-    {calls.length > 0 ? <>
+    {values.length > 0 ? <>
       <Suspense fallback={<p className={styles.empty} role="status">Диаграмма загружается…</p>}>
         <OutcomeChart outcomes={groups} />
       </Suspense>
       <small className={styles.scope}>«Решено» означает, что связанное обращение закрыто к концу периода.</small>
-      {limited && <small className={styles.scope}>По доступной истории, до 30 звонков и 20 обращений.</small>}
-    </> : <p className={styles.empty}>За выбранный период в доступной истории нет завершённых звонков.</p>}
+    </> : <p className={styles.empty}>За выбранный период нет завершённых звонков.</p>}
   </section>
 }
 
-function TicketTopics({ tickets, limited }: { tickets: Ticket[]; limited: boolean }) {
-  const topics = new Map<string, { title: string; count: number }>()
-  for (const ticket of tickets) {
-    const title = ticket.title.trim()
-    if (!title) continue
-    const key = title.toLocaleLowerCase('ru-RU')
-    const topic = topics.get(key) ?? { title, count: 0 }
-    topic.count++
-    topics.set(key, topic)
-  }
-  const rows = [...topics.values()].sort((a, b) => b.count - a.count || a.title.localeCompare(b.title, 'ru'))
+function TicketTopics({ rows }: { rows: PersonalAnalytics['topics'] }) {
   return <section className="panel content-panel" aria-labelledby="personal-topics">
     <h2 id="personal-topics">Причины обращений</h2>
-    <p className={styles.scope}>{limited ? 'Темы из доступной выборки, до 20 обращений.' : 'По темам обращений, созданных за выбранный период.'}</p>
+    <p className={styles.scope}>По темам обращений, созданных за выбранный период.</p>
     {rows.length > 0 ? <ul className={styles.topics + ' work-items'}>
-      {rows.slice(0, 5).map(topic => <li key={topic.title}>
+      {rows.map(topic => <li key={topic.title}>
         <div>
           <span>{topic.title}</span>
           <meter min={0} max={rows[0].count} value={topic.count} aria-hidden="true" />
         </div>
         <strong>{formatNumber(topic.count)}</strong>
       </li>)}
-    </ul> : <p className={styles.empty}>За выбранный период в доступной выборке нет обращений.</p>}
+    </ul> : <p className={styles.empty}>За выбранный период нет обращений с указанной темой.</p>}
   </section>
 }
 
-function CallHistory({ calls }: { calls: Call[] }) {
+function CallHistory({ calls }: { calls: PersonalAnalytics['recent_calls'] }) {
   return <section className="panel content-panel" aria-labelledby="personal-history">
     <h2 id="personal-history">Последние звонки</h2>
     {calls.length > 0 ? <ul className={styles.history + ' work-items'}>
-      {calls.slice(0, 5).map(call => <li key={call.id}>
+      {calls.map(call => <li key={call.id}>
         <div>
           <Link className="text-link" to={'/workspace?call=' + encodeURIComponent(call.id)}>{call.caller_phone_masked || 'Номер недоступен'}</Link>
           <small>{call.outcome === 'unknown' ? 'Без указанного результата' : callOutcomes[call.outcome]} · {formatDate(call.ended_at)}</small>
@@ -117,9 +102,9 @@ export function PersonalAnalyticsPage() {
   const [period, setPeriod] = useState('7')
   const [customStart, setCustomStart] = useState(() => moscowDay(6))
   const [customEnd, setCustomEnd] = useState(() => moscowDay())
-  const today = moscowDay()
+  const today = useMoscowDay()
   const custom = period === 'custom'
-  const from = custom ? customStart : moscowDay(Number(period) - 1)
+  const from = custom ? customStart : shiftDate(today, 1 - Number(period))
   const to = custom ? customEnd : today
   const length = (Date.parse(to) - Date.parse(from)) / dayMs + 1
   const valid = from >= '0002-01-01' && to <= today && length >= 1 && length <= 366
@@ -127,24 +112,8 @@ export function PersonalAnalyticsPage() {
   const compareFrom = valid && to < today ? shiftDate(from, -length) : ''
   const canCompare = compareFrom >= '0002-01-01'
   const comparison = usePersonalAnalytics(canCompare ? compareFrom : '', canCompare ? shiftDate(from, -1) : '')
-  const workspace = useOperatorWorkspace(valid)
   const data = current.data
   const previous = comparison.data
-  const start = Date.parse(from + 'T00:00:00+03:00')
-  const end = Date.parse(to + 'T00:00:00+03:00') + dayMs
-  const inPeriod = (timestamp: string | null) => timestamp !== null && Date.parse(timestamp) >= start && Date.parse(timestamp) < end
-  const calls = (workspace.data?.history ?? []).filter(call => inPeriod(call.ended_at))
-    .sort((a, b) => Date.parse(b.ended_at ?? '') - Date.parse(a.ended_at ?? ''))
-  const historyTickets = workspace.data?.tickets ?? []
-  const tickets = historyTickets.filter(ticket => inPeriod(ticket.created_at))
-  const closedCallIds = new Set<string>()
-  for (const ticket of historyTickets) {
-    if (ticket.call_id && ticket.status === 'closed' && ticket.closed_at && Date.parse(ticket.closed_at) < end) {
-      closedCallIds.add(ticket.call_id)
-    }
-  }
-  const limitedTickets = historyTickets.length >= 20
-  const limitedHistory = (workspace.data?.history.length ?? 0) >= 30
 
   return <>
     <PageHeading title="Моя аналитика" subtitle="Личные показатели обслуживания" />
@@ -174,14 +143,14 @@ export function PersonalAnalyticsPage() {
               <Metric name="Принятые звонки" icon={PhoneIncoming} value={formatNumber(data.accepted_calls)} change={formatChange(data.accepted_calls, previous?.accepted_calls)} />
               <Metric name="Решённые обращения" icon={TicketCheck} value={formatNumber(data.resolved_tickets)} change={formatChange(data.resolved_tickets, previous?.resolved_tickets)} />
               <Metric name="Средняя длительность разговора" icon={Clock3} value={data.average_duration_seconds == null ? undefined : formatDuration(data.average_duration_seconds)} change={formatChange(data.average_duration_seconds, previous?.average_duration_seconds, true)} />
-              <Metric name="Время на линии" icon={Headset} />
+              <Metric name="Время на линии" icon={Headset} value={data.line_seconds == null ? undefined : formatDuration(data.line_seconds)} change={formatChange(data.line_seconds, previous?.line_seconds, true)} />
             </section>
             <div className={styles.grid}>
               <Activity days={data.daily} />
-              {workspace.data && <Results calls={calls} closedCallIds={closedCallIds} limited={limitedHistory || limitedTickets} />}
-              {workspace.data && <TicketTopics tickets={tickets} limited={limitedTickets} />}
+              <Results values={data.outcomes ?? []} />
+              <TicketTopics rows={data.topics ?? []} />
               <div className="layout-stack">
-                {workspace.data && <CallHistory calls={calls} />}
+                <CallHistory calls={data.recent_calls ?? []} />
                 <section className="panel content-panel" aria-labelledby="personal-efficiency">
                   <h2 id="personal-efficiency">Эффективность</h2>
                   <dl className={styles.detailList}>
@@ -191,9 +160,6 @@ export function PersonalAnalyticsPage() {
                 </section>
               </div>
             </div>
-            {!workspace.data && <div className={'panel ' + styles.feedback} role="status">
-              {workspace.isError ? <>Не удалось загрузить личную историю. <Button onClick={() => void workspace.refetch()}>Повторить</Button></> : 'Личная история загружается…'}
-            </div>}
           </>}
       </div>
     </div>

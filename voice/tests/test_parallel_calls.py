@@ -142,7 +142,7 @@ class ParallelCallTest(unittest.IsolatedAsyncioTestCase):
     async def asterisk_post(self, request):
         endpoint = request.match_info['endpoint']
         if endpoint == 'bridges':
-            bridge_id = f'bridge-{len(self.bridges)}'
+            bridge_id = request.query['bridgeId']
             self.bridges.add(bridge_id)
             return web.json_response({'id': bridge_id})
         if endpoint == 'channels/externalMedia':

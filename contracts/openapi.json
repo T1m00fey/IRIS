@@ -512,6 +512,9 @@
           "404": {
             "description": "Клиент не найден"
           },
+          "409": {
+            "description": "Идентификатор запроса уже использован для другой заметки"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -711,6 +714,16 @@
                 }
               ],
               "title": "Employee Id"
+            }
+          },
+          {
+            "name": "hourly",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Hourly"
             }
           }
         ],
@@ -1369,7 +1382,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TicketUpdate"
+                "$ref": "#/components/schemas/ManagerTicketUpdate"
               }
             }
           }
@@ -1826,7 +1839,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CustomerDetail"
+                  "$ref": "#/components/schemas/OperatorCustomer"
                 }
               }
             }
@@ -2023,6 +2036,53 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Assignment"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/operator/assignments/{assignment_id}/preview": {
+      "get": {
+        "tags": [
+          "Оператор"
+        ],
+        "summary": "Assignment Preview",
+        "operationId": "assignment_preview_api_v1_operator_assignments__assignment_id__preview_get",
+        "security": [
+          {
+            "IrisSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assignment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Assignment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferPreview"
                 }
               }
             }
@@ -2383,7 +2443,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/QueueEntry"
+                    "$ref": "#/components/schemas/OperatorQueueEntry"
                   },
                   "type": "array",
                   "title": "Response Queue Api V1 Contact Center Queue Get"
@@ -2683,6 +2743,53 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Assignment"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/contact-center/assignments/{assignment_id}/preview": {
+      "get": {
+        "tags": [
+          "Рабочее место оператора"
+        ],
+        "summary": "Assignment Preview",
+        "operationId": "assignment_preview_api_v1_contact_center_assignments__assignment_id__preview_get",
+        "security": [
+          {
+            "OperatorBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assignment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Assignment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferPreview"
                 }
               }
             }
@@ -4767,6 +4874,47 @@
         }
       }
     },
+    "/health/live": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Liveness",
+        "operationId": "liveness_health_live_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Health",
+        "operationId": "health_health_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "503": {
+            "description": "Core temporarily unavailable"
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -4779,15 +4927,12 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object",
-                  "title": "Response Health Health Get"
-                }
+                "schema": {}
               }
             }
+          },
+          "503": {
+            "description": "Core temporarily unavailable"
           }
         }
       }
@@ -5836,6 +5981,9 @@
             },
             "type": "array",
             "title": "Outcomes"
+          },
+          "ticket_processing": {
+            "$ref": "#/components/schemas/TicketProcessing"
           }
         },
         "type": "object",
@@ -5845,7 +5993,8 @@
           "departments",
           "daily",
           "by_department",
-          "outcomes"
+          "outcomes",
+          "ticket_processing"
         ],
         "title": "CompanyAnalytics"
       },
@@ -6123,6 +6272,18 @@
             "maxLength": 4000,
             "minLength": 1,
             "title": "Text"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
           }
         },
         "additionalProperties": false,
@@ -6225,6 +6386,13 @@
             "type": "string",
             "format": "date",
             "title": "Date"
+          },
+          "hourly_calls": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Hourly Calls"
           }
         },
         "type": "object",
@@ -6444,7 +6612,15 @@
       "DepartmentCount": {
         "properties": {
           "department": {
-            "$ref": "#/components/schemas/Department"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Department"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Department"
           },
           "count": {
             "type": "integer",
@@ -6479,7 +6655,15 @@
       "DepartmentWorkload": {
         "properties": {
           "department": {
-            "$ref": "#/components/schemas/Department"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Department"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Department"
           },
           "queued": {
             "type": "integer",
@@ -7069,6 +7253,40 @@
         ],
         "title": "ManagerQueueItem"
       },
+      "ManagerTicketUpdate": {
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TicketStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "department": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Department"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_queued_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expected Queued At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expected_queued_at"
+        ],
+        "title": "ManagerTicketUpdate"
+      },
       "MessageInput": {
         "properties": {
           "event_id": {
@@ -7112,6 +7330,87 @@
           "text"
         ],
         "title": "MessageInput"
+      },
+      "OfferPreview": {
+        "properties": {
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "customer_request": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Request"
+          },
+          "customer_report": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Report"
+          },
+          "verified_facts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Verified Facts"
+          },
+          "actions_taken": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Actions Taken"
+          },
+          "assumptions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Assumptions"
+          },
+          "open_question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Question"
+          },
+          "secondary_questions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Secondary Questions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "summary"
+        ],
+        "title": "OfferPreview"
       },
       "OperatorAnalytics": {
         "properties": {
@@ -7376,6 +7675,84 @@
         ],
         "title": "OperatorCall"
       },
+      "OperatorCustomer": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "full_name": {
+            "type": "string",
+            "title": "Full Name"
+          },
+          "phone": {
+            "type": "string",
+            "title": "Phone"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "suspended",
+              "inactive"
+            ],
+            "title": "Status"
+          },
+          "account_count": {
+            "type": "integer",
+            "title": "Account Count"
+          },
+          "primary_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_contact_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Contact At"
+          },
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AccountDetail"
+            },
+            "type": "array",
+            "title": "Accounts"
+          },
+          "tickets": {
+            "items": {
+              "$ref": "#/components/schemas/Ticket"
+            },
+            "type": "array",
+            "title": "Tickets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "full_name",
+          "phone",
+          "status",
+          "account_count",
+          "primary_account",
+          "last_contact_at",
+          "accounts",
+          "tickets"
+        ],
+        "title": "OperatorCustomer"
+      },
       "OperatorDashboard": {
         "properties": {
           "employee": {
@@ -7383,7 +7760,7 @@
           },
           "queue": {
             "items": {
-              "$ref": "#/components/schemas/QueueEntry"
+              "$ref": "#/components/schemas/OperatorQueueEntry"
             },
             "type": "array",
             "title": "Queue"
@@ -7432,6 +7809,119 @@
           "permissions"
         ],
         "title": "OperatorPermissionProfile"
+      },
+      "OperatorQueueEntry": {
+        "properties": {
+          "call_id": {
+            "type": "string",
+            "title": "Call Id"
+          },
+          "department": {
+            "type": "string",
+            "title": "Department"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/TicketPriority"
+          },
+          "required_skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Required Skills"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "offered",
+              "connecting",
+              "connected",
+              "closed"
+            ],
+            "title": "State"
+          },
+          "queued_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Queued At"
+          },
+          "waiting_seconds": {
+            "type": "integer",
+            "title": "Waiting Seconds"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position"
+          },
+          "customer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Name"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "call_id",
+          "department",
+          "category",
+          "priority",
+          "required_skills",
+          "state",
+          "queued_at",
+          "waiting_seconds",
+          "position",
+          "customer_name",
+          "reason",
+          "summary"
+        ],
+        "title": "OperatorQueueEntry"
       },
       "OperatorSettings": {
         "properties": {
@@ -7525,6 +8015,13 @@
             "type": "array",
             "title": "Calls"
           },
+          "queue": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorQueueEntry"
+            },
+            "type": "array",
+            "title": "Queue"
+          },
           "current_account": {
             "anyOf": [
               {
@@ -7553,6 +8050,10 @@
             "type": "integer",
             "title": "Waiting Calls"
           },
+          "open_tickets": {
+            "type": "integer",
+            "title": "Open Tickets"
+          },
           "voice_available": {
             "type": "boolean",
             "title": "Voice Available"
@@ -7568,10 +8069,12 @@
           "assignment",
           "call_id",
           "calls",
+          "queue",
           "current_account",
           "history",
           "tickets",
           "waiting_calls",
+          "open_tickets",
           "voice_available",
           "browser_audio_available"
         ],
@@ -7673,14 +8176,7 @@
             "title": "Average Duration Seconds"
           },
           "line_seconds": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "integer",
             "title": "Line Seconds"
           },
           "daily": {
@@ -7689,6 +8185,27 @@
             },
             "type": "array",
             "title": "Daily"
+          },
+          "outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/PersonalOutcome"
+            },
+            "type": "array",
+            "title": "Outcomes"
+          },
+          "topics": {
+            "items": {
+              "$ref": "#/components/schemas/TicketTopic"
+            },
+            "type": "array",
+            "title": "Topics"
+          },
+          "recent_calls": {
+            "items": {
+              "$ref": "#/components/schemas/RecentCall"
+            },
+            "type": "array",
+            "title": "Recent Calls"
           }
         },
         "type": "object",
@@ -7699,7 +8216,10 @@
           "resolved_tickets",
           "average_duration_seconds",
           "line_seconds",
-          "daily"
+          "daily",
+          "outcomes",
+          "topics",
+          "recent_calls"
         ],
         "title": "PersonalAnalytics"
       },
@@ -7726,6 +8246,32 @@
           "date"
         ],
         "title": "PersonalDay"
+      },
+      "PersonalOutcome": {
+        "properties": {
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallOutcome"
+              },
+              {
+                "type": "string",
+                "const": "resolved"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "outcome",
+          "count"
+        ],
+        "title": "PersonalOutcome"
       },
       "Preferences": {
         "properties": {
@@ -7912,6 +8458,41 @@
           "event_id"
         ],
         "title": "QueueRequest"
+      },
+      "RecentCall": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "caller_phone_masked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Phone Masked"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ended At"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CallOutcome"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "caller_phone_masked",
+          "ended_at",
+          "outcome"
+        ],
+        "title": "RecentCall"
       },
       "ReconcileAsteriskCalls": {
         "properties": {
@@ -8221,6 +8802,38 @@
         ],
         "title": "TicketPriority"
       },
+      "TicketProcessing": {
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "title": "Queued",
+            "default": 0
+          },
+          "in_progress": {
+            "type": "integer",
+            "title": "In Progress",
+            "default": 0
+          },
+          "closed": {
+            "type": "integer",
+            "title": "Closed",
+            "default": 0
+          },
+          "average_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Seconds"
+          }
+        },
+        "type": "object",
+        "title": "TicketProcessing"
+      },
       "TicketStatus": {
         "type": "string",
         "enum": [
@@ -8230,31 +8843,23 @@
         ],
         "title": "TicketStatus"
       },
-      "TicketUpdate": {
+      "TicketTopic": {
         "properties": {
-          "status": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TicketStatus"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "title": {
+            "type": "string",
+            "title": "Title"
           },
-          "department": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Department"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "count": {
+            "type": "integer",
+            "title": "Count"
           }
         },
         "type": "object",
-        "title": "TicketUpdate"
+        "required": [
+          "title",
+          "count"
+        ],
+        "title": "TicketTopic"
       },
       "ValidationError": {
         "properties": {

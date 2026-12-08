@@ -65,6 +65,7 @@ export interface Ticket {
   title: string
   summary: string | null
   created_at: string
+  queued_at: string
   started_at: string | null
   closed_at: string | null
   waiting_seconds: number

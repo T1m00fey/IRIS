@@ -108,7 +108,7 @@ function IncidentStatus({ incident }: { incident: Incident }) {
 }
 
 export function ManagerHome() {
-  const { activity, dashboard, tickets, employees, hours, queue, today, yesterday } = useManagerDashboard()
+  const { activity, dashboard, tickets, employees, queue, today, yesterday } = useManagerDashboard()
   const [selectedIncident, setSelectedIncident] = useState<DashboardIncident>()
   const incidentDialog = useRef<HTMLDialogElement>(null)
   const incidents: DashboardIncident[] | undefined = dashboard.data?.active_incidents
@@ -146,7 +146,7 @@ export function ManagerHome() {
         </section>
         <section className="panel content-panel manager-home-panel" aria-labelledby="manager-hourly-title">
           <header className="manager-home-section-heading"><h2 id="manager-hourly-title">Звонки по часам</h2><small>Сегодня, МСК</small></header>
-          {hours.data ? <HourlyCalls series={hours.data} /> : <PageState loading={hours.isPending} error={hours.error} retry={() => void hours.refetch()} />}
+          {today?.hourly_calls?.length === 24 ? <HourlyCalls key={today.date} series={today.hourly_calls} /> : <PageState loading={activity.isPending} error={activity.error} retry={() => void activity.refetch()} />}
         </section>
         <section className="panel content-panel manager-home-panel" aria-labelledby="manager-queues-title">
           <header className="manager-home-section-heading">

@@ -1,0 +1,80 @@
+x-service: &service
+  network_mode: host
+  pull_policy: never
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: local
+
+x-health: &health
+  interval: 3s
+  timeout: 3s
+  retries: 12
+  start_period: 10s
+
+services:
+  backend:
+    <<: *service
+    image: iris-backend:${IRIS_REVISION:?}
+    env_file:
+      - path: ${IRIS_CONFIG_DIR:?}/backend.env
+        format: raw
+    environment:
+      DATABASE_PATH: /data/core.sqlite3
+      UVICORN_PORT: ${IRIS_CORE_PORT:?}
+      IRIS_BROWSER_AUDIO_UPSTREAM: ${IRIS_AUDIO_UPSTREAM:-}
+    volumes:
+      - type: bind
+        source: ${IRIS_DATA_DIR:?}/core
+        target: /data
+        bind:
+          create_host_path: false
+    stop_grace_period: 20s
+    healthcheck:
+      <<: *health
+      test: [CMD, python, -c, 'import os, urllib.request as u; u.urlopen("http://127.0.0.1:" + os.environ["UVICORN_PORT"] + "/health", timeout=2).close()']
+
+  frontend:
+    <<: *service
+    image: iris-frontend:${IRIS_REVISION:?}
+    environment:
+      IRIS_WEB_PORT: ${IRIS_WEB_PORT:?}
+      IRIS_CORE_PORT: ${IRIS_CORE_PORT:?}
+      NGINX_ENVSUBST_FILTER: ^IRIS_(WEB|CORE)_PORT$
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, 'wget -q -O /dev/null "http://127.0.0.1:$$IRIS_WEB_PORT/" && wget -q -O /dev/null "http://127.0.0.1:$$IRIS_WEB_PORT/api/openapi.json"']
+
+  voice:
+    <<: *service
+    image: iris-voice:${IRIS_REVISION:?}
+    profiles: [voice]
+    env_file:
+      - path: ${IRIS_CONFIG_DIR:?}/voice.env
+        format: raw
+    environment:
+      IRIS_DB_PATH: /data/voice.sqlite3
+      IRIS_CORE_URL: http://127.0.0.1:${IRIS_CORE_PORT:?}
+      IRIS_BROWSER_AUDIO_PORT: ${IRIS_VOICE_PORT:-0}
+    volumes:
+      - type: bind
+        source: ${IRIS_DATA_DIR:?}/voice
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${IRIS_CONFIG_DIR:?}/voice-files
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      backend:
+        condition: service_healthy
+    stop_grace_period: 20s
+    healthcheck:
+      <<: *health
+      test: [CMD, python, -c, 'import os, socket; socket.create_connection(("127.0.0.1", int(os.environ["IRIS_BROWSER_AUDIO_PORT"])), timeout=2).close()']

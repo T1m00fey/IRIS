@@ -64,6 +64,8 @@ flowchart LR
 
 ## Запуск и документация
 
+[Документация продукта](docs/product/README.md) включает инструкции для оператора, руководителя, системного администратора и разработчика, а также архитектуру, интеграции и каталог возможностей.
+
 <details>
 <summary>Запустить локальный кабинет</summary>
 
@@ -109,4 +111,6 @@ npm run test:e2e
 
 </details>
 
-[Архитектура](docs/ARCHITECTURE.md) · [Подключение телефонии](docs/VOICE_CORE_INTEGRATION.md) · [Миграция SQLite](docs/DATA_MODEL.md#миграция-sqlite) · [Роли](docs/ROLE_PERMISSIONS.md) · [OpenAPI](contracts/openapi.json)
+[CI, сборка выпуска, развёртывание и откат](docs/DEVOPS.md)
+
+[Архитектура](docs/ARCHITECTURE.md) · [Подключение телефонии](docs/VOICE_CORE_INTEGRATION.md) · [Миграция SQLite](docs/DATA_MODEL.md#миграция-sqlite) · [Резервное копирование и восстановление](DISASTER_RECOVERY.md) · [Роли](docs/ROLE_PERMISSIONS.md) · [OpenAPI](contracts/openapi.json)

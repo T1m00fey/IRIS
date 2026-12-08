@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { api } from '../../api/client'
 import { Button } from '../../components/ui/button'
 import { formatDate } from '../../lib/format'
@@ -14,6 +14,7 @@ interface CustomerNote {
 
 export function CustomerNotes({ customerId }: { customerId: string }) {
   const [text, setText] = useState('')
+  const request = useRef<{ text: string; id: string } | null>(null)
   const client = useQueryClient()
   const path = '/api/v1/customers/' + encodeURIComponent(customerId) + '/notes'
   const key = ['customers', customerId, 'notes']
@@ -22,8 +23,11 @@ export function CustomerNotes({ customerId }: { customerId: string }) {
     queryFn: ({ signal }) => api<CustomerNote[]>(path, { signal }),
   })
   const save = useMutation({
-    mutationFn: (value: string) => api<CustomerNote>(path, { method: 'POST', body: JSON.stringify({ text: value }) }),
+    mutationFn: (draft: { text: string; id: string }) => api<CustomerNote>(path, {
+      method: 'POST', body: JSON.stringify({ text: draft.text, request_id: draft.id }),
+    }),
     onSuccess: async () => {
+      request.current = null
       setText('')
       await client.invalidateQueries({ queryKey: key, exact: true })
     },
@@ -31,7 +35,10 @@ export function CustomerNotes({ customerId }: { customerId: string }) {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (text.trim() && !save.isPending) save.mutate(text.trim())
+    const value = text.trim()
+    if (!value || save.isPending) return
+    if (request.current?.text !== value) request.current = { text: value, id: crypto.randomUUID() }
+    save.mutate(request.current)
   }
 
   return (

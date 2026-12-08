@@ -8,10 +8,10 @@ import { MetricCard } from '../../components/ui/MetricCard'
 import { departments } from '../../features/operations/labels'
 import { formatDuration, formatNumber } from '../../lib/format'
 import type { Employee } from '../../types/operations'
-import { moscowDay } from '../operator/data'
+import { moscowDay, useMoscowDay } from '../operator/data'
 import { CallLegend, CallTrend, OutcomeChart, Sparkline } from './AnalyticsCharts'
 import {
-  employeeActivity, formatReportDay, previousRange, useCompanyReport, useEmployeeActivity, useTicketProcessing, validRange,
+  employeeActivity, formatReportDay, previousRange, useCompanyReport, useEmployeeActivity, validRange,
   type CompanyReport, type EmployeeActivity, type ReportFilters,
 } from './analytics-data'
 import './analytics.css'
@@ -81,9 +81,8 @@ function EmployeeTable({ rows, report }: { rows: EmployeeActivity[]; report: Com
   </>
 }
 
-function TicketProcessing({ filters, report }: { filters: ReportFilters; report: CompanyReport }) {
-  const query = useTicketProcessing(filters, report.total_tickets)
-  const counts = report.total_tickets === 0 ? { in_progress: 0, closed: 0, queued: 0 } : query.data?.counts
+function TicketProcessing({ report }: { report: CompanyReport }) {
+  const counts = report.ticket_processing
   const rows = [
     { label: 'Создано', value: report.total_tickets, tone: 'neutral' },
     { label: 'В работе', value: counts?.in_progress, tone: 'info' },
@@ -96,10 +95,8 @@ function TicketProcessing({ filters, report }: { filters: ReportFilters; report:
       {rows.map(row => <div key={row.label}>
         <dt><i data-tone={row.tone} aria-hidden="true" />{row.label}</dt><dd>{row.value === undefined ? '—' : formatNumber(row.value)}</dd>
       </div>)}
-      {query.data?.averageSeconds != null && <div><dt><Clock3 size={15} />Среднее время обработки</dt><dd>{formatDuration(query.data.averageSeconds)}</dd></div>}
+      {counts?.average_seconds != null && <div><dt><Clock3 size={15} />Среднее время обработки</dt><dd>{formatDuration(counts.average_seconds)}</dd></div>}
     </dl>
-    {report.total_tickets > 0 && query.isPending && <p className="analytics-note" role="status">Загрузка статусов…</p>}
-    {query.isError && <PageState error={query.error} retry={() => void query.refetch()} />}
   </>
 }
 
@@ -129,21 +126,26 @@ function DepartmentLoad({ report }: { report: CompanyReport }) {
 
 export function CompanyAnalytics() {
   const [period, setPeriod] = useState('7')
-  const [filters, setFilters] = useState<ReportFilters>(() => ({ from: moscowDay(6), to: moscowDay(), department: '', employee: '' }))
-  const valid = validRange(filters)
+  const [selection, setFilters] = useState<ReportFilters>(() => ({ from: moscowDay(6), to: moscowDay(), department: '', employee: '' }))
+  const today = useMoscowDay()
+  const filters = period === 'custom' ? selection : {
+    ...selection, from: new Date(Date.parse(today) - (Number(period) - 1) * 86_400_000).toISOString().slice(0, 10), to: today,
+  }
+  const valid = validRange(filters) && filters.to <= today
   const previous = valid ? previousRange(filters) : filters
   const comparison = validRange(previous)
     ? 'к предыдущему периоду (' + formatReportDay(previous.from, true) + ' — ' + formatReportDay(previous.to, true) + ')'
     : ''
-  const query = useCompanyReport(filters)
-  const comparisonQuery = useCompanyReport(previous)
+  const query = useCompanyReport(filters, valid)
+  const canCompare = valid && filters.to < today
+  const comparisonQuery = useCompanyReport(previous, canCompare)
   const employees = useQuery({ queryKey: ['employees'], queryFn: ({ signal }) => api<Employee[]>('/api/v1/employees', { signal }) })
   const data = query.data
-  const previousData = comparisonQuery.data
+  const previousData = canCompare ? comparisonQuery.data : undefined
   const [knownDepartments, setKnownDepartments] = useState<CompanyReport['departments']>([])
   const reportDepartments = data?.departments ?? previousData?.departments
   if (reportDepartments && reportDepartments !== knownDepartments) setKnownDepartments(reportDepartments)
-  const hasComparison = Boolean(previousData?.total_calls)
+  const hasComparison = previousData != null && (previousData.total_calls > 0 || previousData.average_answer_seconds != null)
   const employeeQuery = useEmployeeActivity(filters, employees.data ?? [])
   const selected = employees.data?.find(person => person.id === filters.employee)
   const rows = selected && data ? [employeeActivity(selected, data)] : employeeQuery.data ?? []
@@ -151,8 +153,8 @@ export function CompanyAnalytics() {
   const patchFilters = (patch: Partial<ReportFilters>) => setFilters(current => ({ ...current, ...patch }))
 
   function changePeriod(value: string) {
+    if (value === 'custom') patchFilters({ from: filters.from, to: filters.to })
     setPeriod(value)
-    if (value !== 'custom') patchFilters({ from: moscowDay(Number(value) - 1), to: moscowDay() })
   }
 
   return <>
@@ -167,7 +169,7 @@ export function CompanyAnalytics() {
         </span></label>
         {period === 'custom' && <>
           <label className="filter-label">С<input className="field" type="date" value={filters.from} onChange={event => patchFilters({ from: event.target.value })} /></label>
-          <label className="filter-label">По<input className="field" type="date" value={filters.to} onChange={event => patchFilters({ to: event.target.value })} /></label>
+          <label className="filter-label">По<input className="field" type="date" max={today} value={filters.to} onChange={event => patchFilters({ to: event.target.value })} /></label>
         </>}
         <label className="filter-label">Отдел<select className="field" aria-label="Отдел" value={filters.department} disabled={!knownDepartments.length} onChange={event => patchFilters({ department: event.target.value })}>
           <option value="">Все отделы</option>
@@ -178,7 +180,7 @@ export function CompanyAnalytics() {
         </select></label>
         {hasComparison && <span className="analytics-comparison muted" title={comparison}>Динамика к предыдущему периоду</span>}
       </div>
-      {!valid ? <PageState empty="Укажите корректный период от 1 до 366 дней" /> : !data ?
+      {!valid ? <PageState empty="Укажите корректный период от 1 до 366 дней с окончанием не позднее сегодня" /> : !data ?
         <PageState loading={query.isPending} error={query.error} retry={() => void query.refetch()} /> : <>
           {query.isError && <PageState error={query.error} retry={() => void query.refetch()} />}
           <div className="analytics-kpis">
@@ -200,7 +202,7 @@ export function CompanyAnalytics() {
                 : employees.isPending || employeeQuery.isLoading ? <PageState loading />
                 : <EmployeeTable key={dateKey + filters.department + filters.employee} rows={rows} report={data} />}
             </AnalyticsPanel>
-            <AnalyticsPanel title="Обработка обращений"><TicketProcessing filters={filters} report={data} /></AnalyticsPanel>
+            <AnalyticsPanel title="Обработка обращений"><TicketProcessing report={data} /></AnalyticsPanel>
           </div>
           {(data.average_duration_seconds !== null || data.average_wait_seconds !== null) && <dl className="panel analytics-secondary-metrics">
             {data.average_duration_seconds !== null && <div><Phone size={16} /><dt>Средняя длительность разговора</dt><dd>{formatDuration(data.average_duration_seconds)}</dd></div>}

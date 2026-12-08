@@ -1,0 +1,8 @@
+- targets: ['http://127.0.0.1:19682/']
+  labels: {service: frontend, instance: frontend-http, probe_module: http_ok}
+- targets: ['127.0.0.1:19681']
+  labels: {service: voice, instance: browser-audio-tcp, probe_module: tcp_connect}
+- targets: ['127.0.0.1:19688']
+  labels: {service: asterisk, instance: asterisk-ari-tcp, probe_module: tcp_connect}
+- targets: ['speechkit.example:443']
+  labels: {service: yandex, instance: yandex-tls, probe_module: tls_connect}

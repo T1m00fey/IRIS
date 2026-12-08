@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle, ArrowUpRight, CheckCircle2, Clock3, FileText, Gauge,
@@ -11,12 +11,11 @@ import { PageState } from '../../components/PageState'
 import { StatusBadge } from '../../components/StatusBadge'
 import { Button } from '../../components/ui/button'
 import { initials, formatMoney, serviceStatuses } from '../../features/crm/CrmElements'
-import type { CustomerDetail } from '../../features/crm/types'
 import { Transcript } from '../../features/operations/CallContext'
-import { callDepartments, callStatuses, outcomes } from '../../features/operations/labels'
+import { callDepartments, callStatuses, outcomes, specializationLabels } from '../../features/operations/labels'
 import { formatDate, formatDuration, formatNumber } from '../../lib/format'
-import type { Call } from '../../types/operations'
-import { historyCallerName, useOperatorWorkspace, type OperatorCall, type OperatorWorkspace } from './data'
+import type { Call, Specialization } from '../../types/operations'
+import { historyCallerName, useOperatorWorkspace, type OfferPreview, type OperatorCall, type OperatorCustomer, type OperatorQueueEntry, type OperatorWorkspace } from './data'
 import { useBrowserCallAudio } from './BrowserCallAudio'
 import styles from './OperatorDesk.module.css'
 
@@ -27,8 +26,13 @@ const tabs = [
 type Action = { path: string; body?: object }
 type Assignment = OperatorWorkspace['assignment']
 
-function callerName(call?: Call) {
+function callerName(call?: { customer_name: string | null; caller_phone_masked?: string | null }) {
   return call?.customer_name || call?.caller_phone_masked || 'Абонент'
+}
+
+function queueCategory(entry: OperatorQueueEntry) {
+  return (entry.category && (specializationLabels[entry.category as Specialization] ?? entry.category))
+    || callDepartments[entry.department] || entry.department
 }
 
 function timerLabel(seconds: number) {
@@ -46,8 +50,9 @@ function Elapsed({ since }: { since: string }) {
   return Number.isFinite(seconds) ? timerLabel(seconds) : '—'
 }
 
-function CallBanner({ call, brief, assignment, waitingCalls, voiceAvailable, pending, error, transfer, changeTransfer, departmentOptions, runAction, acceptCall, reconnectAudio, browserAudio, browserAudioConnecting, browserAudioConnected, openCurrent }: {
+function CallBanner({ call, offer, brief, assignment, waitingCalls, voiceAvailable, pending, error, transfer, changeTransfer, departmentOptions, runAction, acceptCall, reconnectAudio, browserAudio, browserAudioConnecting, browserAudioConnected, openCurrent }: {
   call?: Call
+  offer?: OperatorQueueEntry
   brief?: Pick<OperatorCall, 'handoff' | 'crm_checks'>
   assignment: Assignment
   waitingCalls: number
@@ -75,13 +80,14 @@ function CallBanner({ call, brief, assignment, waitingCalls, voiceAvailable, pen
   const department = call?.department ? callDepartments[call.department] ?? call.department : 'Отдел уточняется'
   const status = offered ? 'Входящий звонок' : connecting ? 'Подключение к звонку' : connected ? 'Активный разговор'
     : call ? callStatuses[call.status] : 'Ожидание'
-  const title = call ? callerName(call) : 'Готовность к звонку'
-  const description = call ? [department, call.account_number && 'Счёт ' + call.account_number].filter(Boolean).join(' · ')
+  const title = call || offer ? callerName(call ?? offer) : 'Готовность к звонку'
+  const description = offer ? queueCategory(offer)
+    : call ? [department, call.account_number && 'Счёт ' + call.account_number].filter(Boolean).join(' · ')
     : waitingCalls > 0 ? 'Звонок ожидает назначения. Предложение появится здесь.'
       : 'Назначенный системой звонок появится здесь'
   const otherDepartments = departmentOptions.filter(row => row.code !== call?.department)
   const handoff = brief?.handoff
-  const reason = handoff?.summary || ((offered || openCurrent) ? call?.summary : undefined)
+  const reason = offer?.reason || handoff?.summary || (openCurrent ? call?.summary : undefined)
   const report = handoff?.customer_report === reason ? undefined : handoff?.customer_report
   const facts = brief?.crm_checks.length ? brief.crm_checks : handoff?.verified_facts
   const checks = [...(facts?.map(fact => fact.text) ?? []), ...(handoff?.actions_taken ?? [])]
@@ -102,7 +108,7 @@ function CallBanner({ call, brief, assignment, waitingCalls, voiceAvailable, pen
     <div className={styles.bannerTools}>
       {assignment && <span className={styles.elapsed}>
         <Clock3 size={15} aria-hidden="true" />{connected ? 'Разговор' : connecting ? 'Подключение' : 'Ожидание'}
-        <strong><Elapsed since={assignment.connected_at || assignment.offered_at} /></strong>
+        <strong><Elapsed since={assignment.connected_at || offer?.queued_at || assignment.offered_at} /></strong>
       </span>}
       {!assignment && call?.ended_at && call.duration_seconds != null && <span className={styles.elapsed}>
         <Clock3 size={15} aria-hidden="true" />Длительность <strong>{formatDuration(call.duration_seconds)}</strong>
@@ -161,12 +167,13 @@ function CallBanner({ call, brief, assignment, waitingCalls, voiceAvailable, pen
   </section>
 }
 
-function CallSummary({ call, detail, expanded, pending, runAction }: {
-  call: Call; detail?: OperatorCall; expanded: boolean; pending: boolean; runAction: (action: Action) => void
+function CallSummary({ call, queueEntry, preview, detail, expanded, pending, runAction }: {
+  call?: Call; queueEntry?: OperatorQueueEntry; preview?: OfferPreview; detail?: OperatorCall
+  expanded: boolean; pending: boolean; runAction: (action: Action) => void
 }) {
-  const handoff = detail?.handoff
-  const summary = handoff?.summary || call.summary || 'Сводки пока нет'
-  const facts = detail?.crm_checks.length ? detail.crm_checks : handoff?.verified_facts ?? []
+  const handoff = preview ?? detail?.handoff
+  const summary = handoff?.summary || call?.summary || queueEntry?.summary || 'Сводки пока нет'
+  const facts = preview?.verified_facts ?? (detail?.crm_checks.length ? detail.crm_checks : detail?.handoff?.verified_facts ?? []).map(fact => fact.text)
   const extra = [
     ['Выполненные действия', handoff?.actions_taken?.join(' · ')],
     ['Возможные причины', handoff?.assumptions?.join(' · ')],
@@ -175,7 +182,9 @@ function CallSummary({ call, detail, expanded, pending, runAction }: {
   ]
   const summaryBody = <>
     <p>{summary}</p>
-    {handoff?.customer_report && handoff.customer_report !== summary && <small>{handoff.customer_report}</small>}
+    {[preview?.customer_request ?? queueEntry?.reason, handoff?.customer_report]
+      .filter((text, index, texts) => text && text !== summary && texts.indexOf(text) === index)
+      .map(text => <small key={text}>{text}</small>)}
   </>
 
   return <>
@@ -186,13 +195,13 @@ function CallSummary({ call, detail, expanded, pending, runAction }: {
     {facts.length > 0 && <section className={styles.facts} aria-labelledby="desk-verified-facts">
       <h3 id="desk-verified-facts">Уже проверено</h3>
       <ul>{facts.map((fact, index) => <li key={index}>
-        <CheckCircle2 size={16} aria-hidden="true" />{fact.text}
+        <CheckCircle2 size={16} aria-hidden="true" />{fact}
       </li>)}</ul>
     </section>}
     {extra.some(([, value]) => value) && <dl className={styles.extra}>
       {extra.map(([label, value]) => value && <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
     </dl>}
-    {detail && <div className={styles.footer}>
+    {call && detail && <div className={styles.footer}>
       {call.ended_at && <p className={styles.result}><strong>Результат</strong> · {outcomes[call.outcome]}</p>}
       <div className={styles.footerActions}>
         {detail.tickets.map(ticket => <Button asChild key={ticket.id}>
@@ -207,11 +216,12 @@ function CallSummary({ call, detail, expanded, pending, runAction }: {
   </>
 }
 
-function useOperatorCall(callId: string | null | undefined, enabled: boolean) {
+function useOperatorCall(callId: string | null | undefined, enabled: boolean, scope: string = 'history') {
   return useQuery({
-    queryKey: ['operator', 'calls', callId],
+    queryKey: ['operator', 'calls', callId, scope],
     queryFn: ({ signal }) => api<OperatorCall>('/api/v1/operator/calls/' + encodeURIComponent(callId!), { signal }),
     enabled: Boolean(callId && enabled),
+    retry: false,
   })
 }
 
@@ -235,24 +245,35 @@ export function OperatorDesk() {
   const audioError = currentAudio?.error
   const audioConnecting = currentAudio?.status === 'preparing' || currentAudio?.status === 'connecting'
   const currentCall = data?.calls.find(call => call.id === data.call_id)
-  const offered = currentAssignment?.state === 'offered' && currentAssignment.call_id === selected
-  const preview = [...(data?.calls ?? []), ...(data?.history ?? [])].find(call => call.id === selected)
-  const detail = useOperatorCall(selected, Boolean(data && !offered))
-  const currentIsSelected = selected === currentAssignment?.call_id
+  const currentOffer = data?.queue.find(entry => entry.state === 'offered' && entry.call_id === data.call_id)
+  const queueEntry = data?.queue.find(entry => entry.call_id === selected)
+  const currentIsSelected = Boolean(selected && selected === currentAssignment?.call_id)
+  const assignmentId = currentIsSelected && currentOffer ? currentAssignment?.id : undefined
+  const offer = useQuery({
+    queryKey: ['operator', 'offer-preview', assignmentId],
+    queryFn: ({ signal }) => api<OfferPreview>('/api/v1/operator/assignments/' + encodeURIComponent(assignmentId!) + '/preview', { signal }),
+    enabled: Boolean(assignmentId),
+    retry: false,
+  })
+  const fullCall = currentCall?.id === selected ? currentCall : data?.history.find(call => call.id === selected)
+  const canLoadDetail = Boolean(data && selected && !queueEntry && (!currentIsSelected || fullCall))
+  const detailScope = (currentIsSelected ? currentAssignment?.id : undefined) ?? (fullCall ? 'history' : 'lookup')
+  const detailQuery = useOperatorCall(selected, canLoadDetail, detailScope)
+  const detail = canLoadDetail && !detailQuery.isError && (fullCall || !detailQuery.isFetching) ? detailQuery.data : undefined
   const currentDetail = useOperatorCall(
     currentAssignment?.call_id,
-    Boolean(currentAssignment && currentAssignment.state !== 'offered' && !currentIsSelected),
+    Boolean(currentCall && !currentIsSelected),
+    currentAssignment?.id,
   )
-  const brief = currentAssignment?.state === 'offered' || (currentIsSelected && tab === 'context')
+  const brief = !currentCall || (currentIsSelected && tab === 'context')
     ? undefined
-    : currentIsSelected ? detail.data : currentDetail.data
-  const call = currentIsSelected ? preview ?? detail.data : detail.data ?? preview
-  const currentAccepted = currentAssignment?.state === 'accepted' || currentAssignment?.state === 'connected'
+    : currentIsSelected ? detail : currentDetail.data
+  const call = currentIsSelected ? fullCall ?? detail : detail ?? fullCall
   const customerId = call?.customer_id
   const customer = useQuery({
     queryKey: ['operator', 'customers', customerId],
-    queryFn: ({ signal }) => api<CustomerDetail>('/api/v1/operator/customers/' + encodeURIComponent(customerId!), { signal }),
-    enabled: Boolean(customerId && !offered),
+    queryFn: ({ signal }) => api<OperatorCustomer>('/api/v1/operator/customers/' + encodeURIComponent(customerId!), { signal }),
+    enabled: Boolean(customerId),
   })
   const voiceDepartments = useQuery({
     queryKey: ['operator', 'departments'],
@@ -262,28 +283,57 @@ export function OperatorDesk() {
   const refresh = () => client.invalidateQueries({ queryKey: ['operator'] })
   const action = useMutation({
     mutationFn: ({ path, body }: Action) => api('/api/v1/operator/' + path, { method: 'POST', body: body ? JSON.stringify(body) : undefined }),
-    onSuccess: refresh,
+    onSettled: refresh,
   })
+  const pendingNote = useRef<{ callId: string; text: string; eventId: string } | null>(null)
   const note = useMutation({
-    mutationFn: (message: string) => api('/api/v1/operator/calls/' + encodeURIComponent(selected!) + '/notes', {
-      method: 'POST', body: JSON.stringify({ text: message, event_id: crypto.randomUUID() }),
+    mutationFn: ({ callId, text, eventId }: NonNullable<typeof pendingNote.current>) => api('/api/v1/operator/calls/' + encodeURIComponent(callId) + '/notes', {
+      method: 'POST', body: JSON.stringify({ text, event_id: eventId }),
     }),
-    onSuccess: () => { setText(''); void refresh() },
+    onSuccess: (_result, saved) => {
+      if (pendingNote.current === saved) {
+        pendingNote.current = null
+        setText(current => current.trim() === saved.text ? '' : current)
+      }
+      void refresh()
+    },
   })
 
-  const accounts = offered ? undefined : customer.data?.accounts
+  const accounts = customerId ? customer.data?.accounts : undefined
   const preferredAccount = accountChoice?.callId === call?.id ? accountChoice?.number : undefined
-  const confirmedAccount = currentAccepted && currentIsSelected ? data?.current_account : undefined
+  const confirmedAccount = currentIsSelected ? data?.current_account : undefined
   const account = accounts?.find(item => item.number === preferredAccount)
     ?? confirmedAccount ?? accounts?.find(item => item.number === call?.account_number)
   const inHistory = data?.history.some(item => item.id === selected)
   const listTab = listChoice ?? (inHistory ? 'history' : 'queue')
   const showHistory = listTab === 'history'
-  const items = (showHistory ? data?.history : data?.calls) ?? []
+  const items = showHistory ? (data?.history ?? []).map(item => ({
+    id: item.id, name: historyCallerName(item), customerName: null,
+    description: item.summary || callStatuses[item.status], startedAt: undefined, duration: item.duration_seconds,
+    searchable: [item.summary, item.account_number, item.caller_phone_masked],
+  })) : [
+    ...(currentCall ? [{
+      id: currentCall.id, name: callerName(currentCall), customerName: currentCall.customer_name,
+      description: currentCall.summary || callStatuses[currentCall.status],
+      startedAt: currentAssignment?.offered_at || currentCall.started_at, duration: null,
+      searchable: [currentCall.customer_name, currentCall.summary, currentCall.account_number, currentCall.caller_phone_masked],
+    }] : []),
+    ...(data?.queue ?? []).map(entry => {
+      const category = queueCategory(entry)
+      const description = [category, entry.reason, entry.summary === entry.reason ? null : entry.summary].filter(Boolean).join(' · ')
+      return {
+        id: entry.call_id, name: callerName(entry), customerName: entry.customer_name,
+        description, startedAt: entry.queued_at, duration: null,
+        searchable: [entry.customer_name, category, entry.reason, entry.summary],
+      }
+    }),
+  ]
   const term = search.trim().toLocaleLowerCase('ru')
-  const visible = items.filter(item => !term || [showHistory ? null : item.customer_name, item.summary, item.account_number, item.caller_phone_masked]
-    .some(value => value?.toLocaleLowerCase('ru').includes(term)))
+  const visible = items.filter(item => !term || item.searchable.some(value => value?.toLocaleLowerCase('ru').includes(term)))
   const history = data?.history.filter(item => item.id !== selected && item.customer_id && item.customer_id === call?.customer_id) ?? []
+  const tickets = customerId ? customer.data?.tickets ?? [] : []
+  const currentId = currentCall?.id ?? currentOffer?.call_id
+  const identity = call ?? queueEntry
 
   function selectCall(id: string) {
     chooseAccount(undefined)
@@ -312,13 +362,18 @@ export function OperatorDesk() {
 
   function saveNote(event: FormEvent) {
     event.preventDefault()
-    if (text.trim()) note.mutate(text.trim())
+    const message = text.trim()
+    if (!selected || !message || note.isPending) return
+    if (pendingNote.current?.callId !== selected || pendingNote.current.text !== message) {
+      pendingNote.current = { callId: selected, text: message, eventId: crypto.randomUUID() }
+    }
+    note.mutate(pendingNote.current)
   }
 
   if (!data) return <PageState loading={workspace.isPending} error={workspace.error} retry={() => void workspace.refetch()} />
 
   return <div className={styles.frame}>
-    <div className={'desk-grid ' + styles.grid} data-idle={!currentCall && !selected ? 'true' : undefined}>
+    <div className={'desk-grid ' + styles.grid} data-idle={!currentId && !selected ? 'true' : undefined}>
       <section className={'panel desk-list ' + styles.callsPanel} aria-labelledby="desk-calls-heading">
         <h2 id="desk-calls-heading">Звонки <span className={styles.count} aria-label={formatNumber(data.waiting_calls) + ' звонков в очереди отдела'}>{formatNumber(data.waiting_calls)}</span></h2>
         <div className={'segmented ' + styles.listTabs} role="group" aria-label="Списки звонков">
@@ -331,11 +386,11 @@ export function OperatorDesk() {
         </label>
         {visible.length > 0 ? <div className={'desk-calls ' + styles.calls}>
           {visible.map(item => <button key={item.id} aria-pressed={selected === item.id} onClick={() => selectCall(item.id)}>
-            <span className="avatar" aria-hidden="true">{!showHistory && item.customer_name ? initials(item.customer_name) : <Phone size={16} />}</span>
-            <span><strong>{showHistory ? historyCallerName(item) : callerName(item)}</strong><small className={styles.callSnippet}>{item.summary || callStatuses[item.status]}</small></span>
-            <small className={styles.callTime}>{listTab === 'queue'
-              ? <Elapsed since={currentAssignment?.offered_at || item.started_at} />
-              : item.duration_seconds != null && <span aria-label={'Длительность ' + formatDuration(item.duration_seconds)}>{timerLabel(item.duration_seconds)}</span>}</small>
+            <span className="avatar" aria-hidden="true">{item.customerName ? initials(item.customerName) : <Phone size={16} />}</span>
+            <span><strong>{item.name}</strong><small className={styles.callSnippet} title={showHistory ? undefined : item.description}>{item.description}</small></span>
+            <small className={styles.callTime}>{item.startedAt
+              ? <Elapsed since={item.startedAt} />
+              : item.duration != null && <span aria-label={'Длительность ' + formatDuration(item.duration)}>{timerLabel(item.duration)}</span>}</small>
           </button>)}
         </div> : <p className={'inline-empty ' + styles.listEmpty}>
           {term ? 'Звонки не найдены' : listTab === 'history' ? 'История звонков пуста'
@@ -343,16 +398,16 @@ export function OperatorDesk() {
         </p>}
       </section>
 
-      <CallBanner call={currentCall} brief={brief} assignment={currentAssignment} waitingCalls={data.waiting_calls} voiceAvailable={data.voice_available}
+      <CallBanner call={currentCall} offer={currentOffer} brief={brief} assignment={currentAssignment} waitingCalls={data.waiting_calls} voiceAvailable={data.voice_available}
         pending={action.isPending} error={audioError ? new Error(audioError) : action.error}
         acceptCall={acceptCall} reconnectAudio={reconnectAudio} browserAudio={browserAudio}
         browserAudioConnected={currentAudio?.status === 'connected'} browserAudioConnecting={audioConnecting}
         transfer={transfer.callId === currentCall?.id ? transfer.department : ''}
         changeTransfer={department => setTransfer({ callId: currentCall?.id, department })}
         departmentOptions={voiceDepartments.data ?? []} runAction={action.mutate}
-        openCurrent={currentCall && currentCall.id !== selected ? () => {
+        openCurrent={currentId && currentId !== selected ? () => {
           setListTab('queue')
-          selectCall(currentCall.id)
+          selectCall(currentId)
         } : undefined} />
 
       <section className={'panel ' + styles.context} aria-label="Контекст звонка">
@@ -363,21 +418,26 @@ export function OperatorDesk() {
         </div>
         <div className={styles.contextBody}>
           {tab === 'context' && <>
-            {call ? <CallSummary key={call.id} call={call} detail={offered ? undefined : detail.data}
+            {identity ? <CallSummary key={selected} call={call} queueEntry={queueEntry} preview={assignmentId && !offer.isError ? offer.data : undefined} detail={detail}
               expanded={Boolean(currentAssignment && currentIsSelected) || prefs.data?.summary_expanded !== false} pending={action.isPending} runAction={action.mutate} />
               : !selected && <p className="inline-empty">Контекст появится после выбора звонка</p>}
-            {selected && !offered && detail.isPending && <p className="inline-empty" role="status">Загрузка контекста…</p>}
-            {detail.isError && !offered && <p className="alert" role="alert">{detail.error.message}</p>}
+            {((canLoadDetail && detailQuery.isPending) || (assignmentId && offer.isPending)) && <p className="inline-empty" role="status">Загрузка контекста…</p>}
+            {canLoadDetail && detailQuery.isError && <p className="alert" role="alert">{detailQuery.error.message}</p>}
+            {assignmentId && offer.isError && <p className="alert" role="alert">{offer.error.message}</p>}
           </>}
-          {tab === 'history' && (history.length ? <ul className="work-items">
+          {tab === 'history' && (history.length || tickets.length ? <ul className="work-items">
             {history.map(item => <li key={item.id}>
               <button className="text-link" onClick={() => selectCall(item.id)}>{item.summary || callStatuses[item.status]}</button>
               <small>{formatDate(item.started_at)}</small>
             </li>)}
-          </ul> : <p className="inline-empty">Доступных предыдущих звонков нет</p>)}
-          {tab === 'notes' && (!offered && detail.data ? <>
-            {detail.data.notes.length > 0 && <ul className="timeline">
-              {detail.data.notes.map(item => <li key={item.id}>{item.text}<small>{formatDate(item.created_at)}</small></li>)}
+            {tickets.map(ticket => <li key={ticket.id}>
+              <Link className="text-link" to={'/operator/tickets/' + encodeURIComponent(ticket.id)}>{ticket.title}</Link>
+              <small>{formatDate(ticket.created_at)}</small>
+            </li>)}
+          </ul> : <p className="inline-empty">Доступных предыдущих звонков и обращений нет</p>)}
+          {tab === 'notes' && (detail ? <>
+            {detail.notes.length > 0 && <ul className="timeline">
+              {detail.notes.map(item => <li key={item.id}>{item.text}<small>{formatDate(item.created_at)}</small></li>)}
             </ul>}
             <form className={'note-form ' + styles.notes} onSubmit={saveNote}>
               <label>Рабочая заметка<textarea className="field" rows={3} maxLength={4000} value={text} onChange={event => setText(event.target.value)} /></label>
@@ -390,15 +450,16 @@ export function OperatorDesk() {
 
       <aside className={'panel content-panel ' + styles.customer} aria-labelledby="desk-customer-heading">
         <h2 id="desk-customer-heading"><UserRound size={20} aria-hidden="true" />Данные клиента</h2>
-        {call ? <>
+        {identity ? <>
           <div className={'desk-identity ' + styles.identity}>
-            <span className="avatar" aria-hidden="true">{call.customer_name ? initials(call.customer_name) : <UserRound size={19} />}</span>
+            <span className="avatar" aria-hidden="true">{identity.customer_name ? initials(identity.customer_name) : <UserRound size={19} />}</span>
             <div>
-              <strong>{callerName(call)}</strong>
-              <small>{call.account_number ? 'Лицевой счёт ' + call.account_number : 'Счёт не определён'}</small>
+              <strong>{callerName(identity)}</strong>
+              <small>{queueEntry ? queueCategory(queueEntry) : call?.account_number ? 'Лицевой счёт ' + call.account_number : 'Счёт не определён'}</small>
+              {customerId && customer.data?.phone && <small>{customer.data.phone}</small>}
             </div>
           </div>
-          {accounts && accounts.length > 1 && <select className={'field ' + styles.accountSelect} aria-label="Лицевой счёт" value={account?.number ?? ''} onChange={event => chooseAccount({ callId: call.id, number: event.target.value })}>
+          {call && accounts && accounts.length > 1 && <select className={'field ' + styles.accountSelect} aria-label="Лицевой счёт" value={account?.number ?? ''} onChange={event => chooseAccount({ callId: call.id, number: event.target.value })}>
             {!account && <option value="" disabled>Выберите лицевой счёт</option>}
             {accounts.map(item => <option key={item.number} value={item.number}>{item.number}</option>)}
           </select>}
@@ -415,10 +476,10 @@ export function OperatorDesk() {
               <div><strong>Сетевой инцидент</strong><p>{incident.title}</p></div>
             </div>)}
           </>}
-          {!offered && customer.isFetching && !account && <p className="inline-empty" role="status">Загрузка счёта…</p>}
-          {!offered && customer.isError && !customer.data && !account && <p className="alert" role="alert">{customer.error.message}</p>}
-          {offered && call.account_number && <p className="inline-empty">Данные счёта будут доступны после принятия звонка</p>}
-          {!offered && customerId && <Button className="customer-open" asChild>
+          {customerId && customer.isFetching && !account && <p className="inline-empty" role="status">Загрузка счёта…</p>}
+          {customerId && customer.isError && !customer.data && !account && <p className="alert" role="alert">{customer.error.message}</p>}
+          {queueEntry && <p className="inline-empty">Данные счёта будут доступны после принятия звонка</p>}
+          {customerId && <Button className="customer-open" asChild>
             <Link to={'/operator/customers/' + encodeURIComponent(customerId)}><UserRound size={16} aria-hidden="true" />Открыть профиль клиента <ArrowUpRight size={16} aria-hidden="true" /></Link>
           </Button>}
         </> : <p className="inline-empty">Выберите звонок, чтобы открыть клиентский контекст</p>}

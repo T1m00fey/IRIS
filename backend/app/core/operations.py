@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.analytics import TERMINAL_CALLS, average_seconds, elapsed_microseconds, read_snapshot
 from app.core.contact_center.models import WorkforceRecord
 from app.core.crm_models import Address, Customer, Incident
 from app.core.operations_models import CallMessageRecord, CallRecord, EmployeeRecord, OperationEvent, TicketRecord
@@ -64,7 +65,8 @@ def list_calls(db: Session, filters: list, limit: int, offset: int) -> CallList:
 
 def call_messages(db: Session, call_id: str) -> list[CallMessage]:
     rows = db.scalars(
-        select(CallMessageRecord).where(CallMessageRecord.call_id == call_id).order_by(CallMessageRecord.id)
+        select(CallMessageRecord).where(CallMessageRecord.call_id == call_id)
+        .order_by(CallMessageRecord.created_at, CallMessageRecord.id)
     )
     return [message_item(row) for row in rows]
 
@@ -164,10 +166,13 @@ def get_ticket(db: Session, ticket_id: str) -> Ticket:
 
 def update_ticket(
     db: Session, ticket_id: str, patch: TicketUpdate, *, employee_id: str | None = None, commit: bool = True,
+    expected_queued_at: datetime | None = None,
 ) -> Ticket:
     record = db.get(TicketRecord, ticket_id)
     if record is None:
         raise RecordNotFound("Обращение не найдено")
+    if expected_queued_at is not None and utc(record.queued_at) != expected_queued_at:
+        raise OperationConflict("Обращение уже изменилось. Обновите карточку")
 
     wants_transfer = patch.department is not None and patch.department != record.department
     wants_status_change = patch.status is not None and patch.status != record.status
@@ -214,12 +219,13 @@ def update_ticket(
 
 
 def get_dashboard(db: Session) -> Dashboard:
+    read_snapshot(db)
     call_counts = dict(db.execute(select(CallRecord.status, func.count()).group_by(CallRecord.status)).all())
     ticket_counts = dict(db.execute(select(TicketRecord.department, func.count()).group_by(TicketRecord.department)).all())
-    average_duration = db.scalar(
-        select(func.avg(func.unixepoch(CallRecord.ended_at) - func.unixepoch(CallRecord.connected_at)))
-        .where(CallRecord.ended_at >= CallRecord.connected_at)
-    )
+    duration = elapsed_microseconds(CallRecord.connected_at, CallRecord.ended_at)
+    total, measured = db.execute(select(func.sum(duration), func.count(duration)).where(
+        CallRecord.status.in_(TERMINAL_CALLS), elapsed_microseconds(CallRecord.started_at, CallRecord.connected_at).is_not(None),
+    )).one()
     incidents = db.execute(
         select(Incident, Address.label).join(Address, Incident.address_id == Address.id)
         .where(Incident.status.in_(["open", "investigating"])).order_by(Incident.started_at.desc(), Incident.id)
@@ -228,8 +234,9 @@ def get_dashboard(db: Session) -> Dashboard:
     return Dashboard(
         total_calls=sum(call_counts.values()), active_calls=call_counts.get(CallStatus.ACTIVE, 0),
         completed_calls=call_counts.get(CallStatus.COMPLETED, 0), total_tickets=sum(ticket_counts.values()),
-        average_duration_seconds=round(average_duration) if average_duration is not None else None,
-        tickets_by_department=[DepartmentCount(department=dep, count=ticket_counts.get(dep, 0)) for dep in Department],
+        average_duration_seconds=average_seconds(total, measured),
+        tickets_by_department=[DepartmentCount(department=dep, count=ticket_counts.get(dep, 0))
+                               for dep in [*Department, *sorted(set(ticket_counts) - set(Department))]],
         recent_calls=[call_item(*row) for row in recent],
         active_incidents=[DashboardIncident(
             id=row.id, title=row.title, description=row.description, status=row.status, address=address,

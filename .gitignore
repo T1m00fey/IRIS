@@ -7,8 +7,12 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
+.test-data/
 node_modules/
 .npm-cache/
+.test-data/
+*.outbox/
 dist/
 test-results/
 playwright-report/

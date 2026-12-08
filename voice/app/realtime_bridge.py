@@ -25,6 +25,7 @@ from aiohttp import (
     ClientError,
     ClientSession,
     ClientTimeout,
+    ClientWSTimeout,
     TCPConnector,
     UnixConnector,
     WSMsgType,
@@ -34,6 +35,7 @@ from aiohttp import (
 from browser_audio import create_browser_audio_app
 from call_context import CONSENT_QUESTION, HANDOFF_QUESTION, CallContext, TOOLS
 from config import settings
+from call_outbox import CallOutbox, write_event
 from core_client import CoreClient
 from db_backend import consent_words, create_backend, is_affirmative, safe_transcript
 from rtp import ALAW_PAYLOAD_TYPE, AST_RATE, FRAME_BYTES, FRAME_MS, FRAME_SAMPLES, RtpProtocol, RtpSender, parse_rtp
@@ -185,6 +187,7 @@ class Call:
         self.operator_id = None
         self.transferred = False
         self.core_active = None
+        self.journal = None
         self.transcript_queue = asyncio.Queue()
         self.transcript_task = None
         self.confirm_task = None
@@ -249,13 +252,10 @@ class Call:
             )
 
             # Create mixing bridge
-            bridge = await self.ari.rest(
-                "POST",
-                "/bridges",
-                type="mixing"
-            )
-
-            self.bridge_id = bridge["id"]
+            self.bridge_id = "iris-" + uuid.uuid4().hex
+            self.ari.remember_resource(f"/bridges/{self.bridge_id}")
+            self.ari.remember_resource(f"/channels/{self.em_id}")
+            await self.ari.rest("POST", "/bridges", type="mixing", bridgeId=self.bridge_id)
 
             # Add caller to bridge
             await self.ari.rest(
@@ -330,6 +330,7 @@ class Call:
                 REALTIME_URL,
                 headers={"Authorization": f"Api-Key {settings.yc_api_key}"},
                 heartbeat=20,
+                timeout=ClientWSTimeout(ws_close=2),
             )
 
     async def setup_session(self, caller_context, *, recovering=False):
@@ -1083,6 +1084,12 @@ class Call:
     async def confirm_and_sync(self, item, epoch, user_item_id, transcript):
         result = await self.context.run_tool(item, epoch, user_item_id, transcript, self.transfer)
         if result["status"] == "saved" and self.core_active is not None:
+            if self.journal is not None:
+                try:
+                    self.journal.ticket(self.context.saved)
+                except OSError:
+                    self.ari.outbox.healthy = False
+                    log.error("IRIS outbox write failed for saved ticket")
             pending = self.core_ticket_task
             if pending is None or (pending.done() and not pending.cancelled() and pending.result() is None):
                 self.core_ticket_task = asyncio.create_task(self.sync_ticket(self.context.saved))
@@ -1091,7 +1098,21 @@ class Call:
     async def sync_ticket(self, saved):
         call_id = await self.core_active
         if call_id is None:
-            return None
+            if self.journal is None or not self.media_attached or self.stopping.is_set():
+                return None
+            # A call may have started while Core was offline.
+            core = self.ari.core
+            call_id = self.journal.directory.name
+            registration = core.registration(f"asterisk:{self.caller_id}", self.context.number)
+            started = await core.post("start", core.calls_url, registration)
+            if not started or started.get("id") != call_id:
+                return None
+            connected = await core.post("connected", f"{core.call_url(call_id)}/connected")
+            if not connected or connected.get("status") != "active":
+                return None
+            self.core_active = asyncio.get_running_loop().create_future()
+            self.core_active.set_result(call_id)
+            self.context.core_active = self.core_active
         confirmation = saved["confirmation"]
         return await self.ari.core.save_ticket(
             call_id, saved, saved["draft"], confirmation["item_id"], confirmation["text"],
@@ -1107,16 +1128,33 @@ class Call:
             return
         role = "user" if speaker == "customer" else speaker
         self.track(self.context.request("transcript", role=role, text=safe[:360]))
-        if self.transcript_task is not None:
+        if self.journal is not None or self.transcript_task is not None:
             event_id = f"{speaker}:{item_id or uuid.uuid4().hex}"
-            self.transcript_queue.put_nowait((event_id, speaker, safe[:20000], datetime.now(UTC).isoformat()))
+            spoken_at = datetime.now(UTC).isoformat()
+            journal_entry = None
+            if self.journal is not None:
+                try:
+                    journal_entry = self.journal.message({
+                        "event_id": event_id, "speaker": speaker, "text": safe[:20000], "created_at": spoken_at,
+                    })
+                except OSError:
+                    self.ari.outbox.healthy = False
+                    self.media_failed = True
+                    self.stopping.set()
+                    log.error("IRIS outbox write failed for transcript")
+                    return
+            if self.transcript_task is not None:
+                self.transcript_queue.put_nowait((journal_entry, event_id, speaker, safe[:20000], spoken_at))
 
     async def persist_transcript(self):
-        call_id = await self.core_active
+        call_id = await asyncio.shield(self.core_active)
         if not call_id:
             return
         while (message := await self.transcript_queue.get()) is not None:
-            await self.ari.core.append_message(call_id, *message)
+            entry, *payload = message
+            receipt = await self.ari.core.append_message(call_id, *payload)
+            if entry is not None and receipt is not None:
+                entry.unlink(missing_ok=True)
 
     async def transfer(self, saved):
         browser = settings.browser_audio_port > 0
@@ -1157,6 +1195,8 @@ class Call:
                         result = await self.dial_operator(saved, endpoint, call_id, assignment_id)
                         if result["status"] == "in_progress":
                             continue
+                    if self.stopping.is_set():
+                        return
                     await core.assignment_result(call_id, assignment_id, False)
                 elif kind == "cancel_connect":
                     if self.browser_operator and self.browser_operator[0] == command["assignment_id"]:
@@ -1175,6 +1215,7 @@ class Call:
         stop = asyncio.create_task(self.stopping.wait())
         playback = None
         ai_detached = False
+        confirming = False
         try:
             async with asyncio.timeout(12):
                 async with self.transfer_lock:
@@ -1193,6 +1234,7 @@ class Call:
                     await self.advance_transfer(ticket_id, "waiting_for_operator", "in_progress")
                     if media.ended.is_set() or self.stopping.is_set():
                         raise RuntimeError("Browser closed before connection was confirmed")
+                    confirming = True
                     assignment = await self.ari.core.assignment_result(call_id, assignment_id, True)
                     if not assignment or assignment.get("state") != "connected":
                         raise RuntimeError("Core did not confirm browser attachment")
@@ -1214,6 +1256,8 @@ class Call:
         finally:
             if self.transferred:
                 self.stopping.set()
+            elif confirming:
+                await self.resolve_connection_failure(call_id, assignment_id)
             tasks = [receiver, disconnected, stop]
             if playback is not None:
                 tasks.append(playback)
@@ -1254,7 +1298,9 @@ class Call:
             self.operator_ready.clear()
             self.ari.operators[operator_id] = self
             media_detached = False
+            confirming = False
             try:
+                self.ari.remember_resource(f"/channels/{operator_id}")
                 await self.ari.rest("POST", "/channels", endpoint=endpoint, app=settings.ari_app,
                                     appArgs=ticket_id, channelId=operator_id, timeout=18)
                 status = await self.context.request("transfer_state", ticket_id=ticket_id, old="routing",
@@ -1265,13 +1311,14 @@ class Call:
                 if self.closed or self.stopping.is_set() or self.operator_id != operator_id:
                     raise RuntimeError("Call ended before operator joined")
                 await self.ari.rest("POST", f"/bridges/{self.bridge_id}/addChannel", channel=operator_id)
-                await self.ari.rest("POST", f"/bridges/{self.bridge_id}/removeChannel", channel=self.em_id)
                 media_detached = True
+                await self.ari.rest("POST", f"/bridges/{self.bridge_id}/removeChannel", channel=self.em_id)
                 status = await self.context.request("transfer_state", ticket_id=ticket_id,
                                                     old="waiting_for_operator", new="in_progress")
                 if status["status"] != "in_progress":
                     raise RuntimeError("Backend did not confirm operator connection")
                 if call_id is not None:
+                    confirming = True
                     assignment = await self.ari.core.assignment_result(call_id, assignment_id, True)
                     if not assignment or assignment.get("state") != "connected":
                         raise RuntimeError("Core did not confirm the operator assignment")
@@ -1290,8 +1337,22 @@ class Call:
                         result = await self.context.request("transfer_state", ticket_id=ticket_id, old=old, new="queued")
                         if result["status"] == "queued":
                             break
-                    if media_detached and not self.closed:
-                        await self.ari.rest("POST", f"/bridges/{self.bridge_id}/addChannel", channel=self.em_id)
+                    if confirming:
+                        await self.resolve_connection_failure(call_id, assignment_id)
+                    if media_detached and not (self.closed or self.stopping.is_set()):
+                        try:
+                            await self.ari.rest("POST", f"/bridges/{self.bridge_id}/addChannel", channel=self.em_id)
+                        except (ClientError, OSError, RuntimeError, TimeoutError):
+                            self.media_failed = True
+                            self.stopping.set()
+
+    async def resolve_connection_failure(self, call_id, assignment_id):
+        failed = await self.ari.core.assignment_result(call_id, assignment_id, False)
+        if not failed or failed.get("state") != "failed":
+            # An unacknowledged connect may already own the assignment. Finish releases it atomically.
+            log.warning("IRIS assignment outcome unknown assignment=%s", assignment_id)
+            self.media_failed = True
+            self.stopping.set()
 
     def hold_audio(self, response_id):
         return response_id is not None and (
@@ -1400,9 +1461,11 @@ class Call:
                 await asyncio.wait_for(self.transcript_task, timeout=10)
             except TimeoutError:
                 log.warning("IRIS CORE transcript flush timed out")
+            except Exception as error:
+                log.warning("IRIS CORE transcript flush failed: %s", type(error).__name__)
 
         if self.ws and not self.ws.closed:
-            await self.ws.close()
+            await self.close_yandex_socket(self.ws)
 
         if self.transport:
             self.transport.close()
@@ -1447,6 +1510,11 @@ class Ari:
         self.browser_calls = {}
         self.browser_media = {}
         self.jobs = {}
+        self.outbox = None
+        self.connected = False
+        self.cleanup_pending = set()
+        self.recently_finished = {}
+        self.cleanup_directory = None
 
     async def rest(self, method, path, **params):
 
@@ -1456,16 +1524,15 @@ class Ari:
             method,
             url,
             params=params,
-            headers=self.headers
+            headers=self.headers, timeout=ClientTimeout(total=5), allow_redirects=False,
         ) as response:
 
             body = await response.text()
 
-            if response.status >= 400:
-                raise RuntimeError(
-                    f"ARI {method} {path}: "
-                    f"{response.status} {body}"
-                )
+            if method == "DELETE" and response.status == 404:
+                return None
+            if not 200 <= response.status < 300:
+                raise RuntimeError(f"ARI {method}: HTTP {response.status}")
 
             if not body:
                 return None
@@ -1475,19 +1542,35 @@ class Ari:
             except json.JSONDecodeError:
                 return body
 
+    def configure_cleanup(self, directory):
+        self.cleanup_directory = directory
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for marker in directory.glob("*.json"):
+            try:
+                path = json.loads(marker.read_text(encoding="utf-8"))
+                if marker == self.cleanup_marker(path):
+                    self.cleanup_pending.add(path)
+            except (OSError, ValueError, AttributeError):
+                log.error("IRIS ARI cleanup marker could not be read")
+
+    def cleanup_marker(self, path):
+        return self.cleanup_directory / (sha256(path.encode()).hexdigest() + ".json")
+
+    def remember_resource(self, path):
+        if self.cleanup_directory is not None:
+            write_event(self.cleanup_marker(path), path)
+
     async def safe_delete(self, path):
 
         try:
-            await asyncio.wait_for(self.rest("DELETE", path), timeout=5)
-
-        except TimeoutError:
-            log.warning("ARI cleanup timed out: %s", path)
-        except Exception as error:
-            log.warning(
-                "CLEANUP %s: %s",
-                path,
-                error
-            )
+            await self.rest("DELETE", path)
+            if self.cleanup_directory is not None:
+                self.cleanup_marker(path).unlink(missing_ok=True)
+        except (ClientError, OSError, RuntimeError, TimeoutError) as error:
+            self.cleanup_pending.add(path)
+            log.warning("IRIS ARI cleanup pending: %s", type(error).__name__)
+        else:
+            self.cleanup_pending.discard(path)
 
     async def supervise(self, call):
         call.started = True
@@ -1499,21 +1582,36 @@ class Ari:
         if self.core is not None:
             call.core_active = loop.create_future()
             call.context.core_active = call.core_active
+            provider_id = f"asterisk:{channel_id}"
+            if self.outbox is not None:
+                try:
+                    call.journal = self.outbox.begin(provider_id, call.context.number)
+                except OSError:
+                    self.outbox.healthy = False
+                    log.error("IRIS outbox write failed for call registration")
             report = asyncio.create_task(self.core.report_call(
-                f"asterisk:{channel_id}", call.context.number, connected, finished,
+                provider_id, call.context.number, connected, finished,
                 active=call.core_active, ticket_task=lambda: call.core_ticket_task,
+                deferred_finish=call.journal is not None,
             ))
         status = "failed"
         try:
             if call.stopping.is_set():
                 status = "abandoned"
                 return
+            self.remember_resource(f"/channels/{channel_id}")
             await call.start()
             if call.stopping.is_set():
                 if not call.media_failed:
                     status = "abandoned"
                 return
             await call.attach()
+            if call.journal is not None and call.media_attached:
+                try:
+                    call.journal.write("1-connected", None)
+                except OSError:
+                    self.outbox.healthy = False
+                    log.error("IRIS outbox write failed for connected call")
             connected.set_result(call.media_attached)
             if call.core_active is not None:
                 call.transcript_task = asyncio.create_task(call.persist_transcript())
@@ -1559,21 +1657,36 @@ class Ari:
                 except Exception as error:
                     log.warning("IRIS CORE call reporting: %s", type(error).__name__)
                 finally:
+                    if call.journal is not None:
+                        try:
+                            call.journal.write("4-finish", {"status": status, "outcome": "unknown"})
+                        except OSError:
+                            self.outbox.healthy = False
+                            log.error("IRIS outbox write failed for call finish")
+                        self.outbox.release(call.journal)
+                    self.recently_finished[channel_id] = loop.time()
                     self.jobs.pop(channel_id, None)
 
     async def on_event(self, event):
         kind = event.get("type")
         channel = event.get("channel", {})
         channel_id = channel.get("id")
-        if not channel_id:
+        if not isinstance(channel_id, str) or not channel_id:
             return
         if kind == "StasisStart":
             if channel_id in self.operators:
                 self.operators[channel_id].operator_ready.set()
             elif channel_id in self.browser_media:
                 self.browser_media[channel_id].ready.set()
-            elif channel_id not in self.media and channel_id not in self.jobs and not channel_id.startswith(("em-", "op-")):
-                call = Call(self, channel_id, (channel.get("caller") or {}).get("number"))
+            elif (channel_id not in self.media and channel_id not in self.jobs
+                  and channel_id not in self.recently_finished and not channel_id.startswith(("em-", "op-"))):
+                provider_id = f"asterisk:{channel_id}"
+                call_id = "call_" + sha256(provider_id.encode()).hexdigest()
+                if (f"/channels/{channel_id}" in self.cleanup_pending
+                        or self.outbox is not None and call_id in self.outbox.pending):
+                    return
+                caller = channel.get("caller")
+                call = Call(self, channel_id, caller.get("number") if isinstance(caller, dict) else None)
                 self.calls[channel_id] = call
                 self.media[call.em_id] = call
                 self.jobs[channel_id] = asyncio.create_task(self.supervise(call))
@@ -1626,13 +1739,23 @@ class Ari:
         # Calls registered or finishing locally must survive an independent Core restart.
         channel_ids = {channel["id"] for channel in channels}.union(self.jobs)
         owned_ids = {"call_" + sha256(f"asterisk:{channel_id}".encode()).hexdigest() for channel_id in channel_ids}
+        if self.outbox is not None:
+            owned_ids.update(self.outbox.pending)
         stale_ids = [call_id for call_id in call_ids if isinstance(call_id, str) and call_id not in owned_ids]
         for offset in range(0, len(stale_ids), 100):
             await self.core.reconcile_calls(stale_ids[offset:offset + 100])
 
     async def reconcile_live_calls(self):
         while True:
-            await self.reconcile_calls()
+            cutoff = asyncio.get_running_loop().time() - 120
+            self.recently_finished = {key: time for key, time in self.recently_finished.items() if time > cutoff}
+            for path in tuple(self.cleanup_pending):
+                await self.safe_delete(path)
+            if self.core is not None:
+                try:
+                    await self.reconcile_calls()
+                except Exception as error:
+                    log.error("IRIS reconciliation failed: %s", type(error).__name__)
             await asyncio.sleep(15)
 
     async def run(self):
@@ -1652,28 +1775,36 @@ class Ari:
 
         ws_url = f"{ws_base}?{query}"
 
-        async with self.http.ws_connect(
-            ws_url,
-            headers=self.headers,
-            heartbeat=30
-        ) as websocket:
+        async with asyncio.timeout(5):
+            websocket = await self.http.ws_connect(
+                ws_url, headers=self.headers, heartbeat=15, timeout=ClientWSTimeout(ws_close=2),
+            )
+        async with websocket:
 
             log.info(
                 "ARI CONNECTED: app=%s",
                 settings.ari_app
             )
 
-            reconciliation = asyncio.create_task(self.reconcile_live_calls()) if self.core is not None else None
+            self.connected = True
+            reconciliation = asyncio.create_task(self.reconcile_live_calls())
             try:
                 async for message in websocket:
                     if message.type == WSMsgType.TEXT:
-                        await self.on_event(json.loads(message.data))
+                        try:
+                            event = json.loads(message.data)
+                        except ValueError:
+                            event = None
+                        if isinstance(event, dict) and isinstance(event.get("channel", {}), dict):
+                            await self.on_event(event)
+                        else:
+                            log.warning("IRIS ARI ignored an invalid event")
                     elif message.type == WSMsgType.ERROR:
                         raise RuntimeError("ARI WebSocket error")
             finally:
-                if reconciliation is not None:
-                    reconciliation.cancel()
-                    await asyncio.gather(reconciliation, return_exceptions=True)
+                self.connected = False
+                reconciliation.cancel()
+                await asyncio.gather(reconciliation, return_exceptions=True)
 
 
 async def main():
@@ -1716,6 +1847,13 @@ async def run_bridge(socket_path):
         elif settings.core_url or settings.voice_token:
             log.warning("IRIS CORE: set both IRIS_CORE_URL and IRIS_VOICE_TOKEN")
         ari = Ari(http, backend, core, yandex_http=yandex_http)
+        database = Path(os.getenv("IRIS_DB_PATH", "/var/lib/iris/iris_demo.db"))
+        journal_root = database.with_name(database.name + ".outbox")
+        ari.configure_cleanup(journal_root / "asterisk")
+        outbox_task = None
+        if core is not None:
+            ari.outbox = CallOutbox(journal_root / "calls", core)
+            outbox_task = asyncio.create_task(ari.outbox.run())
 
         log.info("IRIS REALTIME BRIDGE STARTING")
         log.info("MODEL: %s", MODEL)
@@ -1723,12 +1861,14 @@ async def run_bridge(socket_path):
 
         browser_runner = None
         try:
-            if settings.browser_audio_port and core is not None:
-                app = create_browser_audio_app(ari, settings.voice_token)
+            service_port = settings.browser_audio_port or settings.health_port
+            if service_port:
+                app = create_browser_audio_app(ari, settings.voice_token,
+                                               audio_enabled=bool(settings.browser_audio_port and core))
                 browser_runner = web.AppRunner(app, access_log=None)
                 await browser_runner.setup()
-                await web.TCPSite(browser_runner, "127.0.0.1", settings.browser_audio_port).start()
-                log.info("IRIS BROWSER AUDIO: listening on loopback port %s", settings.browser_audio_port)
+                await web.TCPSite(browser_runner, "127.0.0.1", service_port).start()
+                log.info("IRIS Voice HTTP listening on loopback port %s", service_port)
             while True:
 
                 try:
@@ -1747,6 +1887,9 @@ async def run_bridge(socket_path):
 
                 await asyncio.sleep(3)
         finally:
+            if outbox_task is not None:
+                outbox_task.cancel()
+                await asyncio.gather(outbox_task, return_exceptions=True)
             if browser_runner is not None:
                 await browser_runner.cleanup()
 

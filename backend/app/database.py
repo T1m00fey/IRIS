@@ -1,8 +1,10 @@
 import os
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock
 
-from sqlalchemy import URL, create_engine, event
+from sqlalchemy import URL, create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -16,6 +18,7 @@ engine = create_engine(
     **({"poolclass": StaticPool} if DATABASE_PATH == ":memory:" else {}),
 )
 SessionLocal = sessionmaker(bind=engine)
+_writer = Lock()
 
 
 class Base(DeclarativeBase):
@@ -49,4 +52,12 @@ def enable_wal() -> None:
 
 def get_db() -> Iterator[Session]:
     with SessionLocal() as db:
+        yield db
+
+
+@contextmanager
+def write_transaction(session_factory: sessionmaker) -> Iterator[Session]:
+    # Wait before checking out a connection. BEGIN IMMEDIATE also serializes other processes.
+    with _writer, session_factory.begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
         yield db

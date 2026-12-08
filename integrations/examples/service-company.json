@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "organization": {
+    "code": "example-service",
+    "name": "Городской сервис · учебный профиль",
+    "locale": "ru-RU",
+    "timezone": "Asia/Yekaterinburg",
+    "currency": "RUB",
+    "phone_region": "RU"
+  },
+  "departments": [
+    {
+      "code": "dispatch",
+      "name": "Диспетчерская",
+      "skills": [
+        "appointments"
+      ]
+    },
+    {
+      "code": "quality",
+      "name": "Контроль качества",
+      "skills": [
+        "claims"
+      ]
+    }
+  ],
+  "categories": [
+    {
+      "code": "schedule_visit",
+      "name": "Запись на выезд",
+      "department": "dispatch",
+      "priority": "normal",
+      "required_skills": [
+        "appointments"
+      ],
+      "first_response_seconds": 600
+    },
+    {
+      "code": "quality_claim",
+      "name": "Претензия к услуге",
+      "department": "quality",
+      "priority": "high",
+      "required_skills": [
+        "claims"
+      ],
+      "first_response_seconds": 240
+    }
+  ],
+  "routing": {
+    "fallback_department": "dispatch",
+    "assignment_timeout_seconds": 20,
+    "connection_timeout_seconds": 35
+  },
+  "voice": {
+    "greeting": "Здравствуйте! Это Городской сервис. С чем помочь?",
+    "handoff_message": "Передаю звонок диспетчеру.",
+    "confirmation_prompt": "Я правильно записал вашу просьбу?"
+  },
+  "catalog": {
+    "segments": []
+  },
+  "adapters": {
+    "crm": "mock",
+    "billing": "disabled",
+    "telephony": "mock",
+    "catalog": "disabled",
+    "incidents": "disabled",
+    "helpdesk": "mock"
+  }
+}

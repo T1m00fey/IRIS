@@ -28,14 +28,14 @@ export const home = (user: User) => user.role === 'operator' ? '/operator' : '/m
 export function useSession() {
   return useQuery({ queryKey: sessionKey, queryFn: async ({ signal }) => {
     try { return await api<User>('/api/v1/auth/me', { signal }) }
-    catch (error) { if (error instanceof ApiError && error.status === 401) return null; throw error }
+    catch (error) { if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return null; throw error }
   }, staleTime: 10000, refetchInterval: 60000, retry: false })
 }
 
 export function SessionGate({ role }: { role?: User['role'] }) {
   const session = useSession()
   const location = useLocation()
-  if (session.isPending || session.isError) return <div className="auth-status"><PageState loading={session.isPending} error={session.error} retry={() => void session.refetch()} /></div>
+  if (session.isPending || (session.isError && session.data === undefined)) return <div className="auth-status"><PageState loading={session.isPending} error={session.error} retry={() => void session.refetch()} /></div>
   if (!session.data) return <Navigate to="/login" state={{ from: location.pathname + location.search }} replace />
   if (role && session.data.role !== role) return <Navigate to={home(session.data)} replace />
   return <Session.Provider value={session.data}><Outlet /></Session.Provider>

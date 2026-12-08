@@ -50,7 +50,7 @@ export function AppShell() {
   const employee = workspace.data?.employee
   const isDesk = !isManager && location.pathname === '/workspace'
   const incidents = dashboard.data?.active_incidents || []
-  const connectionText = { live: 'В реальном времени', polling: 'Резервное обновление', connecting: 'Подключение…' }[connection]
+  const connectionText = { live: 'В реальном времени', polling: 'Резервное обновление', connecting: 'Подключение…', offline: 'Нет интернета' }[connection]
   const CollapseIcon = collapsed ? PanelLeftOpen : PanelLeftClose
 
   useEffect(() => {

@@ -71,8 +71,9 @@ function TicketDetails({ ticket }: { ticket: Ticket }) {
   const [department, setDepartment] = useState<Department | ''>('')
   const [feedback, setFeedback] = useState('')
   const update = useMutation({
-    mutationFn: (patch: { status?: TicketStatus; department?: Department }) => api<Ticket>('/api/v1/tickets/' + encodeURIComponent(ticket.id), { method: 'PATCH', body: JSON.stringify(patch) }),
+    mutationFn: (patch: { status?: TicketStatus; department?: Department }) => api<Ticket>('/api/v1/tickets/' + encodeURIComponent(ticket.id), { method: 'PATCH', body: JSON.stringify({ ...patch, expected_queued_at: ticket.queued_at }) }),
     onMutate: () => setFeedback(''),
+    onError: () => void client.invalidateQueries({ queryKey: ['tickets', ticket.id] }),
     onSuccess: (updated, patch) => {
       client.setQueryData(['tickets', ticket.id], updated)
       for (const key of ['tickets', 'dashboard', 'calls', 'customers']) void client.invalidateQueries({ queryKey: [key] })

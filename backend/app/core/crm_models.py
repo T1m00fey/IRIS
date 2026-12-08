@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text, and_
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.auth.models import UserRecord
@@ -20,7 +20,10 @@ class Customer(Base):
 
 class CustomerNoteRecord(Base):
     __tablename__ = "crm_customer_notes"
-    __table_args__ = (Index("ix_crm_customer_notes_customer_created", "customer_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_crm_customer_notes_customer_created", "customer_id", "created_at"),
+        Index("uq_crm_customer_note_request", "customer_id", "author_id", "request_id", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     customer_id: Mapped[str] = mapped_column(ForeignKey(Customer.id))
@@ -28,6 +31,7 @@ class CustomerNoteRecord(Base):
     author_name: Mapped[str]
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime]
+    request_id: Mapped[str | None]
 
 
 class Address(Base):
@@ -36,7 +40,11 @@ class Address(Base):
     id: Mapped[str] = mapped_column(primary_key=True)
     label: Mapped[str]
 
-    incidents: Mapped[list["Incident"]] = relationship(order_by="Incident.started_at.desc()")
+    active_incidents: Mapped[list["Incident"]] = relationship(
+        primaryjoin=lambda: and_(Address.id == Incident.address_id, Incident.status.in_(("open", "investigating"))),
+        order_by=lambda: (Incident.started_at.desc(), Incident.id.desc()),
+        viewonly=True,
+    )
 
 
 class Tariff(Base):
@@ -50,7 +58,11 @@ class Tariff(Base):
 
 class Account(Base):
     __tablename__ = "accounts"
-    __table_args__ = (Index("ix_accounts_customer_number", "customer_id", "number"),)
+    __table_args__ = (
+        Index("ix_accounts_customer_number", "customer_id", "number"),
+        Index("ix_accounts_address_id", "address_id"),
+        Index("ix_accounts_tariff_id", "tariff_id"),
+    )
 
     number: Mapped[str] = mapped_column(primary_key=True)
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"))
@@ -63,7 +75,9 @@ class Account(Base):
 
     address: Mapped[Address] = relationship()
     tariff: Mapped[Tariff] = relationship()
-    payments: Mapped[list["Payment"]] = relationship(order_by="Payment.paid_at.desc()")
+    payments: Mapped[list["Payment"]] = relationship(
+        order_by=lambda: (Payment.account_number, Payment.paid_at.desc(), Payment.id.desc()),
+    )
 
 
 class Payment(Base):
@@ -88,6 +102,7 @@ class AccountVoicePin(Base):
 
 class Incident(Base):
     __tablename__ = "incidents"
+    __table_args__ = (Index("ix_incidents_address_status_started", "address_id", "status", "started_at", "id"),)
 
     id: Mapped[str] = mapped_column(primary_key=True)
     address_id: Mapped[str] = mapped_column(ForeignKey("addresses.id"), index=True)
@@ -96,3 +111,6 @@ class Incident(Base):
     status: Mapped[str]
     started_at: Mapped[datetime] = mapped_column(DateTime)
     estimated_resolution_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+Index("ix_payments_account_paid", Payment.account_number, Payment.paid_at.desc(), Payment.id.desc())

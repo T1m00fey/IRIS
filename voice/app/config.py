@@ -68,6 +68,7 @@ class Settings:
     core_url: str = os.getenv("IRIS_CORE_URL", "").strip()
     voice_token: str = os.getenv("IRIS_VOICE_TOKEN", "").strip()
     browser_audio_port: int = int(os.getenv("IRIS_BROWSER_AUDIO_PORT") or "0")
+    health_port: int = int(os.getenv("IRIS_VOICE_HEALTH_PORT") or "0")
 
     yc_api_key: str = os.getenv("YC_API_KEY", "")
     yc_folder_id: str = os.getenv("YC_FOLDER_ID", "")

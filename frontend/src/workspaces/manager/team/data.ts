@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../../api/client'
-import { departments } from '../../../features/operations/labels'
-import type { Department, Employee, Specialization } from '../../../types/operations'
+import { callDepartments } from '../../../features/operations/labels'
+import type { Employee, Specialization } from '../../../types/operations'
 import { useContactCenterQueue } from '../contact-center-data'
 
 interface DepartmentProfile {
@@ -46,10 +46,10 @@ export function useTeamCalls() {
   return { data: { calls, departments: data.departments, enabled: data.enabled }, isError, isPending, refetch }
 }
 
-export function teamDepartments(configured: DepartmentProfile[], people: Employee[], observed: Department[]) {
+export function teamDepartments(configured: DepartmentProfile[], people: Employee[], observed: string[]) {
   const labels = new Map(configured.map(item => [item.code, item.name]))
   for (const code of new Set([...observed, ...people.map(person => person.department)])) {
-    if (!labels.has(code)) labels.set(code, departments[code] ?? code)
+    if (!labels.has(code)) labels.set(code, callDepartments[code] ?? code)
   }
   return [...labels].map(([code, name]) => ({ code, name }))
 }

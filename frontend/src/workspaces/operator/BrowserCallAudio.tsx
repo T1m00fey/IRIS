@@ -32,6 +32,7 @@ type Session = {
   worklet?: AudioWorkletNode
   socket?: WebSocket
   timer?: number
+  removeOfflineListener?: () => void
 }
 type BrowserCallAudio = {
   state: AudioState | null
@@ -57,6 +58,7 @@ export function BrowserCallAudioProvider({ assignmentId, children }: { assignmen
   const release = useCallback((session: Session) => {
     if (current.current === session) current.current = null
     window.clearTimeout(session.timer)
+    session.removeOfflineListener?.()
     const socket = session.socket
     if (socket) {
       socket.onopen = socket.onerror = socket.onclose = socket.onmessage = null
@@ -158,10 +160,10 @@ export function BrowserCallAudioProvider({ assignmentId, children }: { assignmen
         track.addEventListener('ended', () => fail('Микрофон отключился. Подключите звук снова.'), { once: true })
       }
 
-      window.clearTimeout(session.timer)
       setMicrophone({ status: 'ready' })
       if (accept) await accept()
       if (current.current !== session) return
+      window.clearTimeout(session.timer)
       setState({ assignmentId: id, status: 'connecting' })
       const url = new URL('/iris-audio/' + encodeURIComponent(id), window.location.href)
       url.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -172,15 +174,27 @@ export function BrowserCallAudioProvider({ assignmentId, children }: { assignmen
       worklet.port.onmessage = ({ data }) => {
         if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < MAX_QUEUED_BYTES) socket.send(data)
       }
+      let connected = false
+      const watchAudio = () => {
+        window.clearTimeout(session.timer)
+        session.timer = window.setTimeout(() => fail('Аудиоканал перестал отвечать. Проверьте соединение.'), 20000)
+      }
+      const offline = () => fail('Нет подключения к интернету. Связь со звонком прервана.')
+      window.addEventListener('offline', offline)
+      session.removeOfflineListener = () => window.removeEventListener('offline', offline)
       socket.onmessage = ({ data }) => {
         if (current.current !== session) return
         if (data instanceof ArrayBuffer && data.byteLength === FRAME_BYTES) {
           worklet.port.postMessage(data, [data])
         } else if (typeof data === 'string') {
           try {
-            if (JSON.parse(data)?.type === 'connected') {
-              window.clearTimeout(session.timer)
+            const event = JSON.parse(data)?.type
+            if (event === 'connected') {
+              connected = true
+              watchAudio()
               setState({ assignmentId: id, status: 'connected' })
+            } else if (event === 'heartbeat' && connected) {
+              watchAudio()
             }
           } catch { /* Other WebSocket messages carry no audio state. */ }
         }
@@ -189,6 +203,8 @@ export function BrowserCallAudioProvider({ assignmentId, children }: { assignmen
       socket.onclose = ({ code }) => {
         if (code !== 1000) {
           fail('Звук отключился. Если звонок ещё активен, подключите звук снова.')
+        } else if (!connected) {
+          fail('Аудиоканал закрылся до подключения. Проверьте состояние звонка.')
         } else if (current.current === session) {
           release(session)
           setState(null)

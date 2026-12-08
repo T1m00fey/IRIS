@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import { callStatuses, callTones, departments } from '../../features/operations/labels'
+import { callStatuses, callTones, departments, specializationDepartments } from '../../features/operations/labels'
 import type { Call, Collection, Employee, Priority, Tone } from '../../types/operations'
 
 export interface LiveCall extends Omit<Call, 'department'> {
@@ -31,6 +31,18 @@ interface Snapshot extends Collection<QueueEntry> {
 }
 
 export const teamDepartments = Object.entries(departments).map(([code, name]) => ({ code, name }))
+
+export function matchesQueueDepartment(person: Employee, code: string) {
+  const specialization = specializationDepartments.get(code)
+  return specialization ? person.specializations?.includes(specialization) : person.department === code
+}
+
+export function availableOperators(people: Employee[] | undefined, entries: Iterable<QueueEntry>) {
+  const assigned = new Set<string>()
+  for (const entry of entries) if (entry.assignment) assigned.add(entry.assignment.employee_id)
+  return people?.filter(person => person.status === 'available' && person.on_shift === true &&
+    person.specializations !== null && !assigned.has(person.id))
+}
 
 export const queueStates: Record<QueueEntry['state'], { label: string; tone: Tone }> = {
   waiting: { label: 'Ожидает оператора', tone: 'warning' },
