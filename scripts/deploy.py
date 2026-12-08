@@ -13,12 +13,14 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 from contextlib import closing, suppress
 from pathlib import Path
 
 SERVICES = ("backend", "frontend", "voice")
 RELEASE_FILES = ("revision", "compose.yaml", "image-ids", "images.tar.gz")
+TRANSFER_FILES = (*RELEASE_FILES, "SHA256SUMS")
 DATABASES = ("core/core.sqlite3", "voice/voice.sqlite3")
 
 
@@ -63,6 +65,46 @@ def bundle_info(bundle):
     return revision, ids
 
 
+def receive_bundle(bundle, stream):
+    remaining = set(TRANSFER_FILES)
+    with tarfile.open(fileobj=stream, mode="r|") as archive:
+        for entry in archive:
+            if entry.name not in remaining or not entry.isfile():
+                raise ValueError("Unexpected file in release transfer")
+            with archive.extractfile(entry) as source, (bundle / entry.name).open("xb") as target:
+                shutil.copyfileobj(source, target)
+            remaining.remove(entry.name)
+    if remaining:
+        raise ValueError("Incomplete release transfer")
+
+
+def deploy_bundle(root, state, bundle, config):
+    for database in DATABASES:
+        if not (root / "data" / database).parent.is_dir():
+            raise ValueError("Prepare data/core and data/voice before deploying")
+    release = install_release(root, bundle)
+    version = stage_configuration(root, release, config)
+    switch(root, state, version)
+
+
+def receive_release(root, state, config):
+    command = re.fullmatch(r"iris-deploy ([a-f0-9]{40})", os.getenv("SSH_ORIGINAL_COMMAND", ""))
+    if command is None:
+        raise ValueError("Expected the SSH command iris-deploy with a commit SHA")
+    if not state["current"]:
+        raise ValueError("Initialize the production stack before enabling automatic deployments")
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        bundle = Path(directory)
+        receive_bundle(bundle, sys.stdin.buffer)
+        revision, _ = bundle_info(bundle)
+        if revision != command[1]:
+            raise ValueError("Transferred release does not match the requested commit")
+        if state["current"]["revision"] == revision:
+            print(f"Active release: {revision}", flush=True)
+            return
+        deploy_bundle(root, state, bundle, config)
+
+
 def check_image_ids(ids):
     if any(not re.fullmatch(r"sha256:[a-f0-9]{64}", image) for image in ids):
         raise ValueError("Bad image ID")
@@ -83,7 +125,7 @@ def install_release(root, bundle):
     with tempfile.TemporaryDirectory(dir=releases) as directory:
         staged = Path(directory) / revision
         staged.mkdir()
-        for name in (*RELEASE_FILES, "SHA256SUMS"):
+        for name in TRANSFER_FILES:
             shutil.copyfile(bundle / name, staged / name)
         bundle_info(staged)
         run("docker", "image", "load", "--input", str(staged / "images.tar.gz"))
@@ -262,6 +304,8 @@ def main():
     deploy = actions.add_parser("deploy")
     deploy.add_argument("bundle", type=Path)
     deploy.add_argument("--config", type=Path, required=True)
+    receive = actions.add_parser("receive")
+    receive.add_argument("--config", type=Path, required=True)
     for name in ("rollback", "recover", "status"):
         actions.add_parser(name)
     args = parser.parse_args()
@@ -282,13 +326,10 @@ def main():
             if not state["previous"]:
                 raise ValueError("No previous release")
             switch(root, state, state["previous"])
+        elif args.action == "receive":
+            receive_release(root, state, args.config)
         else:
-            for database in DATABASES:
-                if not (root / "data" / database).parent.is_dir():
-                    raise ValueError("Prepare data/core and data/voice before deploying")
-            release = install_release(root, args.bundle)
-            version = stage_configuration(root, release, args.config)
-            switch(root, state, version)
+            deploy_bundle(root, state, args.bundle, args.config)
 
 
 def interrupted(_signum, _frame):
@@ -299,6 +340,6 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     try:
         main()
-    except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError, KeyboardInterrupt) as error:
+    except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError, tarfile.TarError, KeyboardInterrupt) as error:
         print(f"Deployment failed: {error}", file=sys.stderr)
         sys.exit(1)

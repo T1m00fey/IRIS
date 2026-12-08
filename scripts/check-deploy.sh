@@ -19,6 +19,20 @@ iris=(sudo "$(command -v python)" scripts/deploy.py --root "$sandbox/root")
 "${iris[@]}" deploy "$release" --config "$sandbox/config"
 curl -fsS "${IRIS_E2E_URL:?Set the local web URL}/api/openapi.json" >/dev/null
 
+revision=$(<"$release/revision")
+transfer_release() {
+    tar -C "$release" -cf - -- revision compose.yaml image-ids images.tar.gz SHA256SUMS |
+        sudo env "SSH_ORIGINAL_COMMAND=iris-deploy $1" "$(command -v python)" scripts/deploy.py \
+            --root "$sandbox/root" receive --config "$sandbox/config"
+}
+before=$("${iris[@]}" status)
+transfer_release "$revision"
+if transfer_release '0000000000000000000000000000000000000000'; then
+    echo 'The SSH receiver accepted a release for a different commit' >&2
+    exit 1
+fi
+[[ "$("${iris[@]}" status)" == "$before" ]]
+
 cp "$sandbox/config/backend.env" "$sandbox/backend-good.env"
 printf 'IRIS_ASSIGNMENT_TIMEOUT_SECONDS=broken\n' >> "$sandbox/config/backend.env"
 if "${iris[@]}" deploy "$release" --config "$sandbox/config"; then
