@@ -1064,7 +1064,7 @@ class Call:
             if handoff_result:
                 await self.announce_transfer(epoch, handoff_result)
                 return
-            if summary:
+            if summary and self.context.version is not None:
                 await self.voice_ticket_summary(epoch)
             elif (self.turn_operator_request or self.turn_ticket_offer_accepted) and transcription is not None:
                 await self.complete_ticket_turn(epoch, user_item_id, transcription)

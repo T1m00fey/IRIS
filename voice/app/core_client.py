@@ -127,6 +127,9 @@ class CoreClient:
             return None
 
         description = draft["description"]
+        address = draft.get("address")
+        if isinstance(address, str) and address.strip() and address.casefold() not in description.casefold():
+            description += f"\nАдрес обращения — {address.strip().rstrip('.')}."
         return await self.post("ticket", f"{call_url}/ticket", {
             "department": department,
             "confirmation_message_id": message_id,

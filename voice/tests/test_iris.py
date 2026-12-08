@@ -78,7 +78,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             db.execute('DELETE FROM iris_verification')
 
         found = await self.call('start', phone='8 (000) 000-00-01', use_caller_phone=True)
-        self.assertEqual(found, {'status': 'found', 'can_verify': False, 'first_name': 'Анна'})
+        self.assertEqual(found, {'status': 'found', 'can_verify': False, 'first_name': 'Анна',
+                                 'service_address': 'Город, Дом 1'})
         self.assertEqual((await self.call('balance'))['data']['balance_rub'], 123)
         context = CallContext(None, None)
         context.request = AsyncMock(side_effect=[found, {'status': 'unknown', 'can_verify': False}])
@@ -117,8 +118,10 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         await self.call('balance')
         await self.call('verify', pin='123456')
         await self.call('incidents')
+        address = 'Санкт-Петербург, ул. Модельная, д. 12'
         draft = await self.call('prepare_ticket', department='technical_support', category='connection_check',
                                 description='Интернет пропал на всех устройствах.', card={
+            'address': address,
             'actions_taken': ['Абонент проверил питание роутера.'],
             'unresolved_questions': ['Проверить состояние линии.', 'Уточнить цвет индикатора LOS.'],
         })
@@ -135,6 +138,8 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         core.post = AsyncMock(side_effect=[{'id': 1, 'created_at': '2026-11-28T20:00:00Z'}, {}])
         await core.save_ticket('call_1', saved, card, confirmation['item_id'], confirmation['text'])
         handoff = core.post.await_args.args[2]['handoff']
+        self.assertIn(address, handoff['customer_report'])
+        self.assertNotIn(address, handoff['summary'])
         for key in ('verified_facts', 'actions_taken', 'open_question'):
             self.assertEqual(handoff[key], card[key])
 
@@ -204,6 +209,11 @@ class SalesTests(unittest.TestCase):
             args = dict(address=address, segment='apartment', budget_rub=900, users=2, devices=5, activities=['work'])
             self.assertEqual(Catalog(catalog_path, path).query('recommend_tariff', args)['offer']['code'], 'standard')
             self.assertEqual(Catalog(catalog_path).query('recommend_tariff', args)['status'], 'conditional')
+            preliminary = Catalog(catalog_path, path).query('recommend_tariff', {
+                'segment': 'apartment', 'activities': ['work'],
+            })
+            self.assertEqual((preliminary['status'], preliminary['offer']['code']), ('conditional', 'standard'))
+            self.assertNotIn('бюджет', preliminary['reason'])
             self.assertEqual(Catalog(catalog_path).query('recommend_tariff', {**args, 'budget_rub': 600})['status'], 'no_match')
 
     def test_catalog_reports_missing_preferences_and_invalid_data(self):
@@ -215,7 +225,7 @@ class SalesTests(unittest.TestCase):
             args = {'address': 'Санкт-Петербург, Тестовая 10', 'segment': 'apartment',
                     'budget_rub': 900, 'users': True, 'activities': ['work']}
             self.assertEqual(catalog.query('recommend_tariff', args),
-                             {'status': 'needs_preferences', 'fields': ['users', 'devices']})
+                             {'status': 'needs_preferences', 'fields': ['users']})
             data['offers'] = [{'code': 'invalid', 'segment': 'apartment', 'speed_mbps': 100, 'monthly_rub': '800'}]
             path.write_text(json.dumps(data))
             self.assertEqual(catalog.query('get_tariffs', {}), {'status': 'catalog_unavailable'})
@@ -233,7 +243,13 @@ class SalesContextTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(tool=tool, args=args):
                 context = CallContext(None, None)
-                context.request = AsyncMock(side_effect=[recommendation, outcome, {'status': 'invalid_draft'}])
+                async def request(action, **payload):
+                    if action == 'clear_address_checks':
+                        return {'status': 'cleared'}
+                    return next(results)
+
+                results = iter([recommendation, outcome, {'status': 'invalid_draft'}])
+                context.request = AsyncMock(side_effect=request)
                 await context.handle_tool('recommend_tariff', {'address': address}, 1, 'first', '', None)
                 self.assertEqual(context.sales['recommendation'], recommendation)
                 await context.handle_tool(tool, args, 2, 'second', '', None)

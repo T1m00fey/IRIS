@@ -5625,6 +5625,17 @@
               }
             ],
             "title": "First Name"
+          },
+          "service_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Address"
           }
         },
         "type": "object",

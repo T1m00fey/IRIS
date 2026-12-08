@@ -45,6 +45,44 @@ class CRMToolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.context.read_crm(action), {'status': 'found', 'data': []})
                 self.context.request.assert_awaited_with('crm_checked', action_name=action, has_entries=False)
 
+    async def test_address_is_reused_for_the_ticket_and_a_correction_blocks_checks_at_the_old_address(self):
+        service_address = 'Санкт-Петербург, ул. Модельная, д. 12'
+        new_address = 'Санкт-Петербург, ул. Модельная, д. 18'
+        self.core.lookup_caller.return_value = {'status': 'found', 'service_address': service_address}
+        self.core.get_account.return_value = {'active_incidents': []}
+        lookup = await self.context.lookup()
+        self.assertIn(service_address, self.context.context_message(lookup))
+        self.assertNotIn(service_address, self.context.greeting_question(lookup))
+
+        async def tool(name, **args):
+            return await self.context.handle_tool(name, args, 1, 'turn', '', None)
+
+        for _ in range(2):
+            self.assertEqual(await tool('get_active_incidents'), {'status': 'found', 'data': []})
+        self.core.get_account.assert_awaited_once_with('call-fixture')
+
+        await tool('prepare_ticket', department='technical_support')
+        self.assertEqual(self.context.request.await_args.kwargs['card']['address'], service_address)
+        await tool('prepare_ticket', department='sales')
+        self.assertNotIn('address', self.context.request.await_args.kwargs['card'])
+
+        self.context.version, self.context.prompt_epoch = 1, 1
+        await tool('set_request_address', address=new_address)
+        self.assertIsNone(self.context.version)
+        self.assertIsNone(self.context.prompt_epoch)
+        self.context.request.assert_awaited_with('clear_address_checks')
+        self.assertIn(new_address, self.context.context_message(lookup))
+        self.assertEqual(await tool('get_active_incidents'), {'status': 'address_unavailable'})
+        self.core.get_account.assert_awaited_once_with('call-fixture')
+        await tool('check_connection_availability')
+        self.context.request.assert_awaited_with('check_connection_availability', address=new_address)
+        await tool('prepare_ticket', department='technical_support')
+        self.assertEqual(self.context.request.await_args.kwargs['card']['address'], new_address)
+
+        await tool('revoke_customer_verification')
+        self.assertNotIn(service_address, self.context.context_message(lookup))
+        self.assertIn(new_address, self.context.context_message(lookup))
+
     async def test_legacy_backend_also_distinguishes_empty_history_from_outage(self):
         self.context.core = None
         self.context.request.side_effect = [

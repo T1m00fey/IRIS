@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.auth.credentials import encode_password, verify_password
 from app.core import call_ingest
 from app.core.crm import caller_phone_digits, customer_for_caller_phone
-from app.core.crm_models import Account, AccountVoicePin
+from app.core.crm_models import Account, AccountVoicePin, Address
 from app.core.operations import utc_now
 from app.core.schemas import CallStatus
 from app.database import SessionLocal
@@ -38,12 +38,17 @@ def given_name(full_name: str) -> str | None:
     return parts[0]
 
 
-def lookup(phone: str) -> tuple[bool, bool, str | None]:
+def lookup(phone: str) -> tuple[bool, bool, str | None, str | None]:
     with SessionLocal() as db:
         customer = customer_for_caller_phone(db, caller_phone_digits(phone))
         if customer is None:
-            return False, False, None
-        return True, len(pin_accounts(db, customer.id)) == 1, given_name(customer.full_name)
+            return False, False, None, None
+        addresses = db.scalars(
+            select(Address.label).join(Account, Account.address_id == Address.id)
+            .where(Account.customer_id == customer.id).limit(2),
+        ).all()
+        service_address = addresses[0] if len(addresses) == 1 else None
+        return True, len(pin_accounts(db, customer.id)) == 1, given_name(customer.full_name), service_address
 
 
 def verify(call_id: str, phone: str, pin: str) -> VerificationStatus:

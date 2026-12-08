@@ -150,7 +150,8 @@ class ContactCenterTest(TestCase):
         )
         self.assertEqual(provision.returncode, 0, provision.stderr)
         lookup = self.voice("POST", "/caller-lookup", payload={"caller_phone": phone})
-        self.assertEqual(lookup, {"status": "found", "can_verify": True, "first_name": "Анна"})
+        self.assertEqual(lookup, {"status": "found", "can_verify": True, "first_name": "Анна",
+                                  "service_address": "Санкт-Петербург, ул. Модельная, д. 12"})
         self.voice("POST", "/caller-lookup", payload={"caller_phone": phone}, token=None, expected=401)
         call = self.voice("POST", "/calls", payload={"provider_call_id": "test-crm-pin", "caller_phone": phone})
         path = "/calls/" + call["id"]
@@ -185,6 +186,9 @@ class ContactCenterTest(TestCase):
             ("multiple-customers", "+70000000043", None, None, None),
         ]:
             with self.subTest(label=label):
+                lookup = self.voice("POST", "/caller-lookup", payload={"caller_phone": number})
+                self.assertEqual(lookup.get("service_address"),
+                                 "Санкт-Петербург, ул. Модельная, д. 12" if account_number else None)
                 registration = {"provider_call_id": "registered-number-" + label, "caller_phone": number}
                 call = self.voice("POST", "/calls", payload=registration)
                 path = "/calls/" + call["id"]

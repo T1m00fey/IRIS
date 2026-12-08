@@ -69,6 +69,7 @@ class CallerMatch(BaseModel):
     status: str
     can_verify: bool
     first_name: str | None = None
+    service_address: str | None = None
 
 
 class VerifyCaller(CallerLookup):
@@ -133,8 +134,9 @@ def identify_customer(call_id: str, data: IdentifyCustomer) -> IdentificationRes
 
 @router.post("/caller-lookup", response_model_exclude_none=True)
 def lookup_caller(data: CallerLookup) -> CallerMatch:
-    found, can_verify, first_name = voice_identity.lookup(data.caller_phone)
-    return CallerMatch(status="found" if found else "unknown", can_verify=can_verify, first_name=first_name)
+    found, can_verify, first_name, service_address = voice_identity.lookup(data.caller_phone)
+    return CallerMatch(status="found" if found else "unknown", can_verify=can_verify,
+                       first_name=first_name, service_address=service_address)
 
 
 @router.post("/calls/{call_id}/verify-caller")

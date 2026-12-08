@@ -154,13 +154,13 @@ class Database:
 
     def lookup(self, number):
         if number is None:
-            return None, False, None
+            return None, False, None, None
         with closing(self.connect('ro')) as db:
             rows = db.execute('''SELECT c.*, v.customer_id IS NOT NULL AS has_pin FROM customers c
                                 LEFT JOIN iris_verification v ON v.customer_id = c.id
                                 WHERE c.phone_e164 = ? AND c.is_test = 1 LIMIT 2''', (number,)).fetchall()
         if len(rows) != 1:
-            return None, False, None
+            return None, False, None, None
         row = rows[0]
         name = None
         if {'first_name', 'contract_number', 'email'} <= set(row.keys()):
@@ -168,7 +168,10 @@ class Database:
             domain = (row['email'] or '').rsplit('@', 1)[-1].lower()
             if re.fullmatch(r'DEMO[-_ ]?[0-9]+', contract, re.IGNORECASE) and domain.endswith('.test'):
                 name = row['first_name']
-        return row['id'], bool(row['has_pin']), name
+        address = None
+        if {'city', 'address'} <= set(row.keys()) and row['city'] and row['address']:
+            address = f"{row['city']}, {row['address']}"
+        return row['id'], bool(row['has_pin']), name, address
 
     def verify(self, customer_id, pin):
         now = datetime.now(timezone.utc).timestamp()
@@ -282,7 +285,7 @@ def create_backend(path, catalog_path=None, coverage_path=None):
                 sessions.setdefault(call_id, Session(phone, None))
                 return {'status': 'ready'}
             try:
-                customer_id, has_pin, first_name = await asyncio.to_thread(database.lookup, phone)
+                customer_id, has_pin, first_name, service_address = await asyncio.to_thread(database.lookup, phone)
             except sqlite3.Error:
                 sessions[call_id] = Session(phone, None)
                 return {'status': 'unavailable'}
@@ -291,6 +294,8 @@ def create_backend(path, catalog_path=None, coverage_path=None):
             result = {'status': 'found' if customer_id else 'unknown', 'can_verify': has_pin}
             if first_name:
                 result['first_name'] = first_name
+            if service_address and body.get('use_caller_phone') is True:
+                result['service_address'] = service_address
             return result
         session = sessions.get(call_id)
         if action == 'end':
@@ -309,6 +314,13 @@ def create_backend(path, catalog_path=None, coverage_path=None):
             return result
         if session is None:
             return {'status': 'session_unavailable'}
+        if action == 'clear_address_checks':
+            for key in ('incidents', 'check_connection_availability'):
+                session.checks.pop(key, None)
+            if not session.saved_id:
+                session.draft = None
+                session.spoken_version = None
+            return {'status': 'cleared'}
         if action == 'transcript':
             text = safe_transcript(body.get('text'))
             role = body.get('role')
@@ -334,7 +346,7 @@ def create_backend(path, catalog_path=None, coverage_path=None):
         if action == 'revoke':
             session.verified = False
             session.customer_id = None
-            for key in ('details', 'balance', 'payments', 'incidents'):
+            for key in ('details', 'balance', 'payments', 'incidents', 'check_connection_availability'):
                 session.checks.pop(key, None)
             if not session.saved_id:
                 session.draft = None
@@ -399,6 +411,7 @@ def create_backend(path, catalog_path=None, coverage_path=None):
                 'status': 'saved', 'ticket_id': saved, 'department': draft['department'],
                 'draft': {'description': draft['description'], 'spoken_description': draft['spoken_description'],
                           'verified_facts': list(session.checks.values()),
+                          'address': draft['card'].get('address'),
                           'actions_taken': handoff_items(draft['card'], 'actions_taken'),
                           'open_question': unresolved[0] if unresolved else '',
                           'unresolved_questions': unresolved[1:]},

@@ -85,24 +85,29 @@ class Catalog:
 def recommend(offers, args, availability):
     budget, users, devices = (args.get(key) for key in ('budget_rub', 'users', 'devices'))
     activities = args.get('activities')
-    if availability == 'unknown' and not normalized_address(args.get('address')):
-        return {'status': 'address_required'}
     invalid_fields = [key for key, value, maximum in (
         ('budget_rub', budget, 50000), ('users', users, 100), ('devices', devices, 200),
-    ) if type(value) is not int or not 1 <= value <= maximum]
+    ) if key in args and (type(value) is not int or not 1 <= value <= maximum)]
     if not isinstance(activities, list) or not activities or any(activity not in ACTIVITIES for activity in activities):
         invalid_fields.append('activities')
     if invalid_fields:
         return {'status': 'needs_preferences', 'fields': invalid_fields}
-    speed = max(100, users * (35 if '4k' in activities else 15), devices * 8)
-    if 'gaming' in activities and users > 2:
+    speed = 100
+    if users is not None:
+        speed = max(speed, users * (35 if '4k' in activities else 15))
+    if devices is not None:
+        speed = max(speed, devices * 8)
+    if 'gaming' in activities and users is not None and users > 2:
         speed = max(speed, 150)
-    fits = [offer for offer in offers if offer['monthly_rub'] is not None and offer['monthly_rub'] <= budget
-            and offer['speed_mbps'] >= speed]
+    fits = [offer for offer in offers if offer['monthly_rub'] is not None
+            and (budget is None or offer['monthly_rub'] <= budget) and offer['speed_mbps'] >= speed]
     ranked = sorted(fits, key=lambda offer: (offer['monthly_rub'], -offer['speed_mbps']))
     if not ranked:
         return {'status': 'no_match', 'availability': availability, 'estimated_speed_mbps': speed,
                 'alternatives': sorted(offers, key=lambda offer: (offer['monthly_rub'] is None, offer['monthly_rub'] or 0))[:2]}
+    reason = 'Скорость подходит для указанной нагрузки.'
+    if budget is not None:
+        reason = 'Скорость подходит для указанной нагрузки, обычная ежемесячная цена укладывается в бюджет.'
     return {'status': 'recommended' if availability == 'available' else 'conditional', 'availability': availability,
             'offer': ranked[0], 'alternatives': ranked[1:3], 'estimated_speed_mbps': speed,
-            'reason': 'Скорость подходит для указанной нагрузки, обычная ежемесячная цена укладывается в бюджет.'}
+            'reason': reason}
